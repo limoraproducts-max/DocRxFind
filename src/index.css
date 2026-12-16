@@ -1,0 +1,196 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Noto Sans Bengali", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-sans: "DM Sans", "Noto Sans Bengali", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    width: 100%;
+    max-width: 100vw;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+    overscroll-behavior-y: contain;
+  }
+
+  body,
+  #root {
+    width: 100%;
+    max-width: 100vw;
+    min-height: 100dvh;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
+    background-color: #F5F7F8;
+  }
+
+  /* If a phone browser opens in Desktop Site mode (portrait touch device with wide virtual viewport), scale rem cleanly to native full-screen Android readability */
+  @media (pointer: coarse) and (orientation: portrait) and (min-width: 640px) {
+    html {
+      font-size: clamp(19px, 3vw, 28px);
+    }
+  }
+
+  .dk-app-inner {
+    width: 100%;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  @media (min-width: 1024px) and (orientation: landscape) and (hover: hover) {
+    .dk-app-inner {
+      max-width: 1080px;
+    }
+  }
+
+  button,
+  a,
+  select,
+  input {
+    touch-action: manipulation;
+  }
+
+  html.large-text-mode {
+    font-size: 112%;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2.5px solid #00897B;
+    outline-offset: 2px;
+  }
+}
+
+.dk-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.dk-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes dk-tab-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.dk-tab-panel {
+  animation: dk-tab-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.dk-card-perf {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 280px;
+}
+
+@keyframes dk-splash-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes dk-splash-sheen {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(160%) skewX(-20deg);
+  }
+}
+
+@keyframes dk-splash-fade-up {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dk-splash-bar-fill {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.dk-splash-emblem {
+  will-change: transform, opacity;
+  animation: dk-splash-pop 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.dk-splash-sheen {
+  will-change: transform;
+  animation: dk-splash-sheen 720ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+}
+
+.dk-splash-title {
+  will-change: transform, opacity;
+  animation: dk-splash-fade-up 420ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both;
+}
+
+.dk-splash-sub {
+  will-change: transform, opacity;
+  animation: dk-splash-fade-up 420ms cubic-bezier(0.16, 1, 0.3, 1) 300ms both;
+}
+
+@keyframes dk-ecg-draw {
+  0% {
+    stroke-dashoffset: 260;
+    opacity: 0.4;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+.dk-ecg-line {
+  stroke-dasharray: 260;
+  stroke-dashoffset: 260;
+  animation: dk-ecg-draw 1150ms cubic-bezier(0.22, 1, 0.36, 1) 60ms forwards;
+}
+
+.dk-splash-bar {
+  transform-origin: left center;
+  will-change: transform;
+  animation: dk-splash-bar-fill 2250ms cubic-bezier(0.22, 1, 0.36, 1) 80ms forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

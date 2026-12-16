@@ -1,0 +1,7 @@
+{
+  "name": "Doctors Khoj",
+  "description": "Accessible local healthcare directory and 24/7 Emergency SOS app with direct call, WhatsApp serial inquiry, live Google Maps directions, multilingual support (English, Bengali, Hindi), MongoDB/Mongoose schema architecture, and elderly-first UI/UX wireframes.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+ei

@@ -1,0 +1,180 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private patient account and medical profile created during Sign Up in Doctors Khoj.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Patient full name.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "age": {
+          "type": "number",
+          "description": "Patient age in years (1 to 120)."
+        },
+        "mobileNumber": {
+          "type": "string",
+          "description": "Patient contact mobile phone number.",
+          "minLength": 7,
+          "maxLength": 20,
+          "pattern": "^[0-9+\\-\\s()]{7,20}$"
+        },
+        "address": {
+          "type": "string",
+          "description": "Patient home address.",
+          "minLength": 3,
+          "maxLength": 300
+        },
+        "hasHealthIssue": {
+          "type": "boolean",
+          "description": "Whether the patient currently has any health condition or medical issue."
+        },
+        "healthIssueDetails": {
+          "type": "string",
+          "description": "Details of any existing medical condition, symptoms, or ongoing illness.",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "bloodGroup": {
+          "type": "string",
+          "description": "Patient blood group used for Emergency SOS and Blood Bank matching.",
+          "enum": ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "description": "Preferred UI language code.",
+          "enum": ["en", "bn", "hi"]
+        },
+        "largeTextMode": {
+          "type": "boolean",
+          "description": "Whether elderly large-text accessibility mode is enabled."
+        },
+        "savedProviderIds": {
+          "type": "array",
+          "description": "Bounded list (max 50) of bookmarked doctor, hospital, diagnostic, or blood bank IDs."
+        },
+        "emergencyContactName": {
+          "type": "string",
+          "description": "Optional family ICE contact name.",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "emergencyContactPhone": {
+          "type": "string",
+          "description": "Optional family ICE contact phone number.",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "age",
+        "mobileNumber",
+        "address",
+        "hasHealthIssue",
+        "healthIssueDetails",
+        "bloodGroup",
+        "preferredLanguage",
+        "largeTextMode",
+        "savedProviderIds",
+        "emergencyContactName",
+        "emergencyContactPhone",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Support or healthcare assistance message submitted by an authenticated user from the Contact Us page.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user submitting the message.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Name of the person sending the message.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "mobileNumber": {
+          "type": "string",
+          "description": "Callback mobile phone number.",
+          "minLength": 7,
+          "maxLength": 20,
+          "pattern": "^[0-9+\\-\\s()]{7,20}$"
+        },
+        "subject": {
+          "type": "string",
+          "description": "Short topic of the inquiry.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "message": {
+          "type": "string",
+          "description": "Detailed message or support request.",
+          "minLength": 5,
+          "maxLength": 1500
+        },
+        "status": {
+          "type": "string",
+          "description": "Submission status (fixed to submitted on creation).",
+          "enum": ["submitted"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the inquiry was created."
+        }
+      },
+      "required": [
+        "uid",
+        "senderName",
+        "mobileNumber",
+        "subject",
+        "message",
+        "status",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private patient profile documents strictly isolated to the authenticated owner (contains PII: name, age, mobileNumber, address, health issues)."
+    },
+    "/contactMessages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/ContactMessage"
+      },
+      "description": "Contact Us support inquiries submitted by authenticated users, readable only by their own author."
+    }
+  }
+}

@@ -1,0 +1,194 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidBloodGroup(bg) {
+      return bg is string && bg in ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+    }
+
+    function isValidLanguage(lang) {
+      return lang is string && lang in ['en', 'bn', 'hi'];
+    }
+
+    function isValidSavedIds(list) {
+      return list is list &&
+        list.size() <= 50 &&
+        (list.size() == 0 || (list[0] is string && list[0].size() >= 1 && list[0].size() <= 64));
+    }
+
+    // --- Validation Blueprint: UserProfile ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'fullName',
+          'age',
+          'mobileNumber',
+          'address',
+          'hasHealthIssue',
+          'healthIssueDetails',
+          'bloodGroup',
+          'preferredLanguage',
+          'largeTextMode',
+          'savedProviderIds',
+          'emergencyContactName',
+          'emergencyContactPhone',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'fullName',
+          'age',
+          'mobileNumber',
+          'address',
+          'hasHealthIssue',
+          'healthIssueDetails',
+          'bloodGroup',
+          'preferredLanguage',
+          'largeTextMode',
+          'savedProviderIds',
+          'emergencyContactName',
+          'emergencyContactPhone',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+        (data.age is int || data.age is float) && data.age >= 1 && data.age <= 120 &&
+        data.mobileNumber is string && data.mobileNumber.size() >= 7 && data.mobileNumber.size() <= 20 &&
+        data.mobileNumber.matches('^[0-9+\\-\\s()]{7,20}$') &&
+        data.address is string && data.address.size() >= 3 && data.address.size() <= 300 &&
+        data.hasHealthIssue is bool &&
+        data.healthIssueDetails is string && data.healthIssueDetails.size() <= 500 &&
+        isValidBloodGroup(data.bloodGroup) &&
+        isValidLanguage(data.preferredLanguage) &&
+        data.largeTextMode is bool &&
+        isValidSavedIds(data.savedProviderIds) &&
+        data.emergencyContactName is string && data.emergencyContactName.size() <= 100 &&
+        data.emergencyContactPhone is string && data.emergencyContactPhone.size() <= 20 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: ContactMessage ---
+    function isValidContactMessage(data) {
+      return data.keys().hasAll([
+          'uid',
+          'senderName',
+          'mobileNumber',
+          'subject',
+          'message',
+          'status',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'senderName',
+          'mobileNumber',
+          'subject',
+          'message',
+          'status',
+          'createdAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 100 &&
+        data.mobileNumber is string && data.mobileNumber.size() >= 7 && data.mobileNumber.size() <= 20 &&
+        data.mobileNumber.matches('^[0-9+\\-\\s()]{7,20}$') &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 120 &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 1500 &&
+        data.status == 'submitted' &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection: Private Patient Profiles (PII Isolated) ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Update personal / medical / emergency profile fields
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName',
+            'age',
+            'mobileNumber',
+            'address',
+            'hasHealthIssue',
+            'healthIssueDetails',
+            'bloodGroup',
+            'emergencyContactName',
+            'emergencyContactPhone',
+            'updatedAt'
+          ]) ||
+          // Action 2: Update app preferences & saved contacts
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'bloodGroup',
+            'preferredLanguage',
+            'largeTextMode',
+            'savedProviderIds',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+    }
+
+    // --- Collection: Contact Us Support Inquiries ---
+    match /contactMessages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && existing().uid == request.auth.uid;
+      allow list: if isSignedIn() && existing().uid == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(messageId) &&
+        isValidContactMessage(incoming()) &&
+        incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+  }
+}
