@@ -46,11 +46,11 @@ export function Header({
             onClick={() => onSelectTab('directory')}
             className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-white hover:text-blue-100 transition-colors min-w-0 cursor-pointer"
           >
-            <span className="w-8 h-8 rounded-xl overflow-hidden bg-white border border-white/80 shadow-xs shrink-0 flex items-center justify-center">
+            <span className="w-8 h-8 rounded-full overflow-hidden bg-white border border-white/80 shadow-xs shrink-0 flex items-center justify-center">
               <img
-                src="/assets/aistudio/image_1f8429b1_6758b084.jpg"
-                alt="Doctors Khoj Logo"
-                className="w-full h-full object-cover translate-y-[9%] scale-[2.15]"
+                src="/pwa-512x512.png"
+                alt="DocRxFind Logo"
+                className="w-full h-full object-cover"
               />
             </span>
             <span className="truncate">

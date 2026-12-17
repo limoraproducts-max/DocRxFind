@@ -74,11 +74,11 @@ export function SideDrawer({
         {/* Brand & Close */}
         <div className="px-5 py-4 bg-blue-900 text-white flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-9 h-9 rounded-xl overflow-hidden bg-white shrink-0 flex items-center justify-center">
+            <span className="w-9 h-9 rounded-full overflow-hidden bg-white shrink-0 flex items-center justify-center">
               <img
-                src="/assets/aistudio/image_1f8429b1_6758b084.jpg"
-                alt="Doctors Khoj"
-                className="w-full h-full object-cover translate-y-[9%] scale-[2.15]"
+                src="/pwa-512x512.png"
+                alt="DocRxFind Logo"
+                className="w-full h-full object-cover"
               />
             </span>
             <div className="min-w-0">

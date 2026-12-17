@@ -51,11 +51,11 @@ export function AboutView({ t, onOpenDirectory, onOpenContact }: AboutViewProps)
   return (
     <div className="space-y-5">
       <section className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col items-start gap-4">
-        <span className="w-16 h-16 rounded-2xl overflow-hidden bg-white border border-slate-200 shadow-xs shrink-0 flex items-center justify-center">
+        <span className="w-16 h-16 rounded-full overflow-hidden bg-white border border-slate-200 shadow-xs shrink-0 flex items-center justify-center">
           <img
-            src="/assets/aistudio/image_1f8429b1_6758b084.jpg"
-            alt="Doctors Khoj Logo"
-            className="w-full h-full object-cover translate-y-[9%] scale-[2.15]"
+            src="/pwa-512x512.png"
+            alt="DocRxFind Logo"
+            className="w-full h-full object-cover"
           />
         </span>
         <div className="space-y-1.5">

@@ -3,7 +3,7 @@ interface BrandLogoProps {
   className?: string;
 }
 
-export const DOCRXFIND_LOGO_SRC = '/assets/aistudio/image_5c3e0b21_1a76fbcd.jpg';
+export const DOCRXFIND_LOGO_SRC = '/pwa-512x512.png';
 
 export function BrandLogo({ size = 'md', className = '' }: BrandLogoProps) {
   const dims =

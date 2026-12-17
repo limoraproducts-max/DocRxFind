@@ -43,10 +43,10 @@ export function PWAInstallButton({ t }: PWAInstallButtonProps) {
           <div className="dk-app-inner bg-white w-full rounded-t-3xl border border-slate-200 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 bg-blue-900 text-white flex items-center justify-between gap-4">
               <div className="flex items-center gap-3">
-                <span className="w-11 h-11 rounded-xl overflow-hidden bg-white shrink-0 flex items-center justify-center">
+                <span className="w-11 h-11 rounded-full overflow-hidden bg-white shrink-0 flex items-center justify-center">
                   <img
-                    src="/pwa-192x192.png"
-                    alt="Doctors Khoj Android App Icon"
+                    src="/pwa-512x512.png"
+                    alt="DocRxFind Android App Icon"
                     className="w-full h-full object-cover"
                   />
                 </span>

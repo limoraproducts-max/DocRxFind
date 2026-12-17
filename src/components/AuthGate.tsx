@@ -401,11 +401,11 @@ export function AuthGate({
       >
         <div className="dk-app-inner flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-2 min-w-0">
-            <span className="w-8 h-8 rounded-xl overflow-hidden bg-white border border-white/80 shrink-0 flex items-center justify-center">
+            <span className="w-8 h-8 rounded-full overflow-hidden bg-white border border-white/80 shrink-0 flex items-center justify-center">
               <img
-                src="/assets/aistudio/image_1f8429b1_6758b084.jpg"
-                alt="Doctors Khoj"
-                className="w-full h-full object-cover translate-y-[9%] scale-[2.15]"
+                src="/pwa-512x512.png"
+                alt="DocRxFind Logo"
+                className="w-full h-full object-cover"
               />
             </span>
             <span className="text-base font-extrabold tracking-tight truncate">
