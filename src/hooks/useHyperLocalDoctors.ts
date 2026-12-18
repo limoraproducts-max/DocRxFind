@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { DepartmentSlug, DistrictOption } from '../data/doctorsKhojData';
-import type { HealthcareProvider } from '../types/healthcare';
+import type { HealthcareProvider, ProviderCategory } from '../types/healthcare';
 
 export interface HyperLocalClinicResult {
   id: string;
@@ -13,7 +13,7 @@ export interface HyperLocalClinicResult {
   lat: number;
   lng: number;
   googleMapsUri: string;
-  category: 'doctor' | 'hospital' | 'diagnostic' | 'blood_bank';
+  category: ProviderCategory;
   is24x7: boolean;
 }
 
@@ -69,9 +69,13 @@ export function useHyperLocalDoctors(
         const data = (await res.json()) as { providers?: HealthcareProvider[] };
         if (!active) return;
 
+        const allowedCategories: ProviderCategory[] = department
+          ? ['doctor', 'hospital']
+          : ['doctor', 'hospital', 'diagnostic', 'pharmacy', 'blood_bank'];
+
         const mapped: HyperLocalClinicResult[] = (data.providers || [])
-          .filter((p) => p.category === 'doctor' || p.category === 'hospital')
-          .slice(0, 12)
+          .filter((p) => allowedCategories.includes(p.category))
+          .slice(0, 24)
           .map((p) => ({
             id: p.id,
             name: p.name.en,

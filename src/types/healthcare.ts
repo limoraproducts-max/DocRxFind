@@ -2,7 +2,7 @@ export type LanguageCode = 'en' | 'bn' | 'hi';
 
 export type BloodGroup = 'A+' | 'A-' | 'B+' | 'B-' | 'AB+' | 'AB-' | 'O+' | 'O-';
 
-export type ProviderCategory = 'doctor' | 'hospital' | 'diagnostic' | 'blood_bank';
+export type ProviderCategory = 'doctor' | 'hospital' | 'diagnostic' | 'blood_bank' | 'pharmacy';
 
 export type DepartmentId =
   | 'cardiology'

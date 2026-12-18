@@ -409,10 +409,10 @@ export function AuthGate({
               />
             </span>
             <span className="text-base font-extrabold tracking-tight truncate">
-              {t.brandName === 'Doctors Khoj' ? (
+              {t.brandName === 'DocRxFind' ? (
                 <>
-                  <span className="text-white">Doctors </span>
-                  <span className="text-blue-200">Khoj</span>
+                  <span className="text-white">DocRx</span>
+                  <span className="text-blue-200">Find</span>
                 </>
               ) : (
                 <span className="text-white">{t.brandName}</span>

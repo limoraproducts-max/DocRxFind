@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -63,6 +63,8 @@ import {
   format24HourTo12Hour,
   type NotificationPermissionState,
 } from '../lib/medicineAlarm';
+import type { SearchCarePlan } from '../lib/careReminders';
+import type { ProviderCategory } from '../types/healthcare';
 import { AdBannerSlot } from './AdBannerSlot';
 import { BrandLogo } from './BrandLogo';
 import { DepartmentIcon } from './DepartmentIcon';
@@ -102,6 +104,10 @@ interface HomeViewProps {
   locatingGps: boolean;
   reminders: MedicineReminderItem[];
   notificationPermission: NotificationPermissionState;
+  carePlan: SearchCarePlan;
+  onTrackSearch: (query: string) => void;
+  onOpenNotificationSettings: () => void;
+  onDismissCarePrompt: () => void;
   onEnableNotifications: () => void;
   onTestReminderAlarm: () => void;
   onToggleReminder: (id: string) => void;
@@ -137,6 +143,10 @@ export function HomeView({
   locatingGps,
   reminders,
   notificationPermission,
+  carePlan,
+  onTrackSearch,
+  onOpenNotificationSettings,
+  onDismissCarePrompt,
   onEnableNotifications,
   onTestReminderAlarm,
   onToggleReminder,
@@ -166,9 +176,34 @@ export function HomeView({
   const [newMedSlot, setNewMedSlot] = useState<ReminderSlotPreset>('morning');
   const [newMedTime24, setNewMedTime24] = useState('08:30');
   const [genericQuery, setGenericQuery] = useState('');
+  const [nearbyFilter, setNearbyFilter] = useState<'all' | ProviderCategory>('all');
 
-  // Live hyper-local doctors & clinics dynamically fetched for the exact entered village/town/locality/PIN
+  // Live hyper-local doctors, clinics, hospitals, labs & pharmacies for exact entered village/town/locality/PIN
   const { liveClinics, loading: loadingLiveClinics } = useHyperLocalDoctors(selectedDistrict);
+
+  // Track search queries (universal search & disease-medicine finder) for multilingual daily caring reminders
+  useEffect(() => {
+    const clean = searchQuery.trim();
+    if (clean.length < 3) return;
+    const timer = window.setTimeout(() => {
+      onTrackSearch(clean);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, onTrackSearch]);
+
+  useEffect(() => {
+    const clean = genericQuery.trim();
+    if (clean.length < 3) return;
+    const timer = window.setTimeout(() => {
+      onTrackSearch(clean);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [genericQuery, onTrackSearch]);
+
+  const filteredLivePlaces = useMemo(() => {
+    if (nearbyFilter === 'all') return liveClinics;
+    return liveClinics.filter((p) => p.category === nearbyFilter);
+  }, [liveClinics, nearbyFilter]);
 
   // Bengali Voice Search (bn-IN / bn-BD) in main search bar
   const {
@@ -302,14 +337,32 @@ export function HomeView({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onOpenEmergencySos}
-              className="relative min-h-[42px] px-3.5 rounded-full bg-[#E53935] hover:bg-[#C62828] active:scale-95 text-white text-[11px] font-extrabold tracking-wide inline-flex items-center gap-1.5 shadow-[0_6px_16px_rgba(229,57,53,0.5)] ring-2 ring-white/30 transition-all cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>EMERGENCY SOS</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenNotificationSettings}
+                aria-label="Notification Settings"
+                title="Notification Settings (স্মার্ট রিমাইন্ডার)"
+                className="relative min-h-[42px] min-w-[42px] rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                <Bell className="w-4 h-4" aria-hidden="true" />
+                {carePlan.enabled && carePlan.slots.length > 0 && (
+                  <span
+                    className="w-2.5 h-2.5 rounded-full bg-emerald-300 ring-2 ring-[#00897B] absolute top-2 right-2"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenEmergencySos}
+                className="relative min-h-[42px] px-3.5 rounded-full bg-[#E53935] hover:bg-[#C62828] active:scale-95 text-white text-[11px] font-extrabold tracking-wide inline-flex items-center gap-1.5 shadow-[0_6px_16px_rgba(229,57,53,0.5)] ring-2 ring-white/30 transition-all cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>EMERGENCY SOS</span>
+              </button>
+            </div>
           </div>
 
           {/* Row 2: Hyper-Local Location Search (Any Village, Town, Locality, Landmark or PIN Code) */}
@@ -560,7 +613,43 @@ export function HomeView({
 
       {/* MAIN CONTENT BODY */}
       <div className="dk-app-inner px-4 pt-4 space-y-5">
-        {/* LIVE HYPER-LOCAL DOCTORS & CLINICS NEAR EXACT ENTERED LOCATION */}
+        {/* SMART SEARCH-BASED CARE REMINDERS PERMISSION PROMPT */}
+        {notificationPermission !== 'granted' && !carePlan.promptDismissed && (
+          <section className="rounded-2xl bg-gradient-to-r from-[#E0F2F1] to-[#E3F2FD] border border-[#B2DFDB] p-3.5 flex items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-9 h-9 rounded-xl bg-white text-[#00897B] flex items-center justify-center shadow-xs shrink-0">
+                <BellRing className="w-4 h-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-slate-900 leading-snug">
+                  Enable Health Care Reminders
+                </p>
+                <p className="text-[11px] text-slate-600 line-clamp-2">
+                  Get friendly daily check-ins in your search language (Bengali, Banglish, Hindi or English).
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onEnableNotifications}
+                className="min-h-[36px] px-3 rounded-xl bg-[#00897B] hover:bg-[#00695C] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+              >
+                Enable
+              </button>
+              <button
+                type="button"
+                onClick={onDismissCarePrompt}
+                aria-label="Dismiss reminder prompt"
+                className="min-h-[34px] min-w-[34px] rounded-xl text-slate-500 hover:bg-white/70 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* LIVE HYPER-LOCAL DOCTORS, CLINICS, HOSPITALS, LABS & PHARMACIES NEAR EXACT LOCATION */}
         <section className="bg-white rounded-2xl border border-[#B2DFDB] shadow-[0_2px_10px_rgba(0,137,123,0.06)] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -569,10 +658,10 @@ export function HomeView({
               </span>
               <div className="min-w-0">
                 <h2 className="text-sm font-extrabold text-slate-900 leading-tight truncate">
-                  Doctors &amp; Clinics Near {selectedDistrict.nameEn}
+                  Healthcare Near {selectedDistrict.nameEn}
                 </h2>
                 <p className="text-[11px] font-bold text-[#00897B] truncate">
-                  {selectedDistrict.fullLabel || 'Live hyper-local results around your selected area / PIN'}
+                  {selectedDistrict.fullLabel || 'Live hyper-local doctors, hospitals, labs & pharmacies sorted by distance'}
                 </p>
               </div>
             </div>
@@ -589,54 +678,96 @@ export function HomeView({
             )}
           </div>
 
-          {!loadingLiveClinics && liveClinics.length === 0 ? (
+          {/* Nearby Healthcare Category Tabs */}
+          <div className="flex items-center gap-1.5 overflow-x-auto dk-no-scrollbar">
+            {(
+              [
+                { id: 'all', label: 'All Nearby' },
+                { id: 'doctor', label: 'Doctors & Clinics' },
+                { id: 'hospital', label: 'Hospitals' },
+                { id: 'diagnostic', label: 'Diagnostic Labs' },
+                { id: 'pharmacy', label: 'Pharmacies' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setNearbyFilter(tab.id)}
+                className={`min-h-[32px] px-2.5 rounded-xl text-[11px] font-extrabold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  nearbyFilter === tab.id
+                    ? 'bg-[#00897B] border-[#00897B] text-white'
+                    : 'bg-[#F5F7F8] border-[#E2E8F0] text-slate-700 hover:border-[#00897B]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {!loadingLiveClinics && filteredLivePlaces.length === 0 ? (
             <p className="text-xs text-slate-500">
-              Tap any department below to view verified doctors sorted by exact distance from{' '}
-              <strong>{selectedDistrict.nameEn}</strong>.
+              {liveClinics.length > 0
+                ? 'No matches in this filter around your selected locality. Try "All Nearby" or tap any department below.'
+                : `Tap any department below or search another village, town, or PIN/ZIP code near ${selectedDistrict.nameEn}.`}
             </p>
           ) : (
             <div className="flex items-stretch gap-2.5 overflow-x-auto dk-no-scrollbar pb-1">
-              {liveClinics.slice(0, 6).map((clinic) => (
-                <div
-                  key={clinic.id}
-                  className="min-w-[230px] max-w-[250px] rounded-xl bg-[#F5F7F8] border border-[#E2E8F0] p-3 flex flex-col justify-between gap-2 shrink-0"
-                >
-                  <div className="space-y-0.5">
-                    <div className="flex items-start justify-between gap-1.5">
+              {filteredLivePlaces.slice(0, 10).map((clinic) => {
+                const catBadge =
+                  clinic.category === 'pharmacy'
+                    ? 'Pharmacy'
+                    : clinic.category === 'hospital'
+                    ? 'Hospital'
+                    : clinic.category === 'diagnostic'
+                    ? 'Diagnostic Lab'
+                    : clinic.category === 'blood_bank'
+                    ? 'Blood Bank'
+                    : 'Doctor / Clinic';
+                return (
+                  <div
+                    key={clinic.id}
+                    className="min-w-[235px] max-w-[255px] rounded-xl bg-[#F5F7F8] border border-[#E2E8F0] p-3 flex flex-col justify-between gap-2 shrink-0"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-white border border-[#E2E8F0] text-[10px] font-extrabold text-[#00695C]">
+                          {catBadge}
+                        </span>
+                        <span className="text-[11px] font-mono font-extrabold text-[#00897B] tabular-nums shrink-0">
+                          {clinic.distanceKm.toFixed(1)} km
+                        </span>
+                      </div>
                       <p className="text-xs font-extrabold text-slate-900 line-clamp-1">
                         {clinic.name}
                       </p>
-                      <span className="text-[11px] font-mono font-extrabold text-[#00897B] tabular-nums shrink-0">
-                        {clinic.distanceKm.toFixed(1)} km
-                      </span>
+                      <p className="text-[11px] font-bold text-[#00695C] truncate">
+                        {clinic.specialtyEn}
+                      </p>
+                      <p className="text-[11px] text-slate-500 line-clamp-2">{clinic.address}</p>
                     </div>
-                    <p className="text-[11px] font-bold text-[#00695C] truncate">
-                      {clinic.specialtyEn}
-                    </p>
-                    <p className="text-[11px] text-slate-500 line-clamp-2">{clinic.address}</p>
-                  </div>
-                  <div className="flex items-center gap-1.5 pt-1">
-                    <a
-                      href={clinic.googleMapsUri}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex-1 min-h-[34px] px-2 rounded-lg bg-[#00897B] hover:bg-[#00695C] text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1"
-                    >
-                      <Navigation className="w-3 h-3" />
-                      <span>Map</span>
-                    </a>
-                    {clinic.phone && (
+                    <div className="flex items-center gap-1.5 pt-1">
                       <a
-                        href={`tel:${clinic.phone.replace(/\s+/g, '')}`}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-white border border-[#E2E8F0] text-slate-800 text-[11px] font-extrabold inline-flex items-center gap-1"
+                        href={clinic.googleMapsUri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 min-h-[34px] px-2 rounded-lg bg-[#00897B] hover:bg-[#00695C] text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1"
                       >
-                        <Phone className="w-3 h-3 text-[#00897B]" />
-                        <span>Call</span>
+                        <Navigation className="w-3 h-3" />
+                        <span>Map</span>
                       </a>
-                    )}
+                      {clinic.phone && (
+                        <a
+                          href={`tel:${clinic.phone.replace(/\s+/g, '')}`}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-white border border-[#E2E8F0] text-slate-800 text-[11px] font-extrabold inline-flex items-center gap-1"
+                        >
+                          <Phone className="w-3 h-3 text-[#00897B]" />
+                          <span>Call</span>
+                        </a>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

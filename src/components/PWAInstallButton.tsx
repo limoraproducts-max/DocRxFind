@@ -91,7 +91,7 @@ export function PWAInstallButton({ t }: PWAInstallButtonProps) {
                   PC / Laptop (Chrome &amp; Edge)
                 </p>
                 <p className="text-sm text-slate-700 leading-relaxed">
-                  Click the install icon in the browser address bar (top-right) to use Doctors Khoj
+                  Click the install icon in the browser address bar (top-right) to use DocRxFind
                   as a fast standalone desktop app on Windows or Mac.
                 </p>
               </div>

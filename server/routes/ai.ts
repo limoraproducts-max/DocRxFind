@@ -443,3 +443,70 @@ Rules:
   }
 });
 
+// POST /api/ai/care-reminders — Generate 6 Caring Daily Follow-Up Notifications in the User's Local Language
+aiRouter.post('/ai/care-reminders', async (req: Request, res: Response) => {
+  try {
+    const body = req.body as { query?: string; detectedLanguage?: string };
+    const query = typeof body.query === 'string' ? body.query.trim().slice(0, 140) : '';
+    if (query.length < 2) {
+      res.status(400).json({ error: 'Search query must be at least 2 characters.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      store: false,
+      system_instruction: `You are DocRxFind's caring personal health companion.
+Given a user's recent medical/medicine/doctor search query, detect their language/style (e.g. Bengali script, Banglish like "jorer osudh" / "matha byatha", Hindi, Hinglish like "bukhar ki dawa", English, Tamil, Spanish, Arabic, etc.) and generate 6 warm, friendly, non-alarming daily check-in notifications tailored specifically to that search.
+Rules:
+1. If the user searched in Bengali script or Banglish (Romanized Bengali like "jorer osudh", "pet byatha", "sordi kashi", "daktar"), write the reminders in warm, natural Bengali (with clear English/Banglish hint in parentheses if helpful, e.g. "আপনার জ্বর কি এখন ভালো হয়েছে? (Is your fever better now?)").
+2. If the user searched in Hindi or Hinglish (e.g., "bukhar ki dawa", "pet dard"), write in warm Hindi.
+3. If the user searched in English or any other local language, write in that exact language.
+4. Keep each notification title short (<= 48 chars) and body caring, practical, and concise (<= 130 chars), covering morning, midday, afternoon, evening, dinner/medicine, and bedtime check-ins.
+5. Never prescribe controlled doses; remind them to consult a doctor if symptoms persist.`,
+      input: `User searched in DocRxFind: "${query}"${body.detectedLanguage ? ` (Hint: ${body.detectedLanguage})` : ''}. Generate 6 caring check-in notifications for today.`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            detectedLanguage: { type: 'string' },
+            languageLabel: { type: 'string' },
+            reminders: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  body: { type: 'string' },
+                },
+                required: ['title', 'body'],
+              },
+            },
+          },
+          required: ['detectedLanguage', 'languageLabel', 'reminders'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((interaction.output_text ?? '{}').trim()) as {
+      detectedLanguage?: string;
+      languageLabel?: string;
+      reminders?: Array<{ title: string; body: string }>;
+    };
+
+    const list = Array.isArray(parsed.reminders) ? parsed.reminders.slice(0, 6) : [];
+    res.json({
+      detectedLanguage: parsed.detectedLanguage || body.detectedLanguage || 'en',
+      languageLabel: parsed.languageLabel || 'Local Language',
+      reminders: list,
+    });
+  } catch (err) {
+    handleAiRouteError(res, err, 'care-reminders');
+  }
+});
+
+

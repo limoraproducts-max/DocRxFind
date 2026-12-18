@@ -54,10 +54,10 @@ export function Header({
               />
             </span>
             <span className="truncate">
-              {t.brandName === 'Doctors Khoj' ? (
+              {t.brandName === 'DocRxFind' ? (
                 <>
-                  <span className="text-white">Doctors </span>
-                  <span className="text-blue-200">Khoj</span>
+                  <span className="text-white">DocRx</span>
+                  <span className="text-blue-200">Find</span>
                 </>
               ) : (
                 t.brandName

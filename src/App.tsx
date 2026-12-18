@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, X } from 'lucide-react';
 import { IntroSplashScreen } from './components/IntroSplashScreen';
 import { HomeView } from './components/HomeView';
@@ -15,6 +15,7 @@ import { FirstAidHubView } from './components/FirstAidHubView';
 import { LabTestGuideView } from './components/LabTestGuideView';
 import { MedicineAtoZView } from './components/MedicineAtoZView';
 import { BloodOxygenHubView } from './components/BloodOxygenHubView';
+import { NotificationSettingsModal } from './components/NotificationSettingsModal';
 import { SosModal } from './components/SosModal';
 import { BottomNavBar, type MainTabId } from './components/BottomNavBar';
 import {
@@ -43,6 +44,16 @@ import {
   triggerMedicineBrowserNotification,
   type NotificationPermissionState,
 } from './lib/medicineAlarm';
+import {
+  buildLocalCareReminderSlots,
+  detectQueryLanguage,
+  dispatchCareReminderNotification,
+  fetchAiCareReminderSlots,
+  loadCareReminderPlan,
+  saveCareReminderPlan,
+  type CareReminderSlot,
+  type SearchCarePlan,
+} from './lib/careReminders';
 
 type ActiveScreen =
   | { type: 'home' }
@@ -111,13 +122,16 @@ export function App() {
   const [sosOpen, setSosOpen] = useState(false);
   const [locatingGps, setLocatingGps] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [notifSettingsOpen, setNotifSettingsOpen] = useState(false);
   const [notificationPermission, setNotificationPermission] =
     useState<NotificationPermissionState>(() => getNotificationPermissionState());
+  const [carePlan, setCarePlan] = useState<SearchCarePlan>(() => loadCareReminderPlan());
 
   // Server-authoritative Real-Time Live Queue Synchronization (SSE + REST)
   const { queueMap, verifyCompounderPin, dispatchQueueAction } = useLiveQueueSync();
 
   const firedAlarmKeysRef = useRef<Set<string>>(new Set());
+  const lastTrackedQueryRef = useRef<string>(carePlan.lastQuery.toLowerCase());
 
   const [selectedDistrict, setSelectedDistrict] = useState<DistrictOption>(() => {
     const savedCustom = readStoredJson<DistrictOption | null>('docrxfind_location_v1', null);
@@ -228,13 +242,18 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
-  // Real-time Medicine Reminder Alarm Scheduler (checks every 20 seconds)
+  useEffect(() => {
+    saveCareReminderPlan(carePlan);
+  }, [carePlan]);
+
+  // Real-time Medicine Reminder + Search-Based Care Check-In Scheduler (checks every 20 seconds)
   useEffect(() => {
     const checkDueReminders = () => {
       const now = new Date();
       const hh = String(now.getHours()).padStart(2, '0');
       const mm = String(now.getMinutes()).padStart(2, '0');
       const currentHHMM = `${hh}:${mm}`;
+      const currentTotalMins = now.getHours() * 60 + now.getMinutes();
       const todayKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
 
       for (const rem of reminders) {
@@ -250,12 +269,37 @@ export function App() {
           `Medicine Alarm: Time to take ${rem.name} (${rem.timeSlotBn})`
         );
       }
+
+      if (carePlan.enabled && carePlan.slots.length > 0) {
+        const dueSlotIds: string[] = [];
+        for (const slot of carePlan.slots) {
+          if (slot.sentDateKey === todayKey) continue;
+          const [sH, sM] = slot.hhmm.split(':').map((n) => parseInt(n, 10));
+          if (Number.isNaN(sH) || Number.isNaN(sM)) continue;
+          const slotTotalMins = sH * 60 + sM;
+          const diff = currentTotalMins - slotTotalMins;
+          // Trigger within a 20-minute window around the scheduled check-in time
+          if (diff >= 0 && diff <= 20) {
+            dueSlotIds.push(slot.id);
+            void dispatchCareReminderNotification(slot);
+            setToastMessage(`${slot.title}: ${slot.body}`);
+          }
+        }
+        if (dueSlotIds.length > 0) {
+          setCarePlan((prev) => ({
+            ...prev,
+            slots: prev.slots.map((s) =>
+              dueSlotIds.includes(s.id) ? { ...s, sentDateKey: todayKey } : s
+            ),
+          }));
+        }
+      }
     };
 
     checkDueReminders();
     const timer = window.setInterval(checkDueReminders, 20000);
     return () => window.clearInterval(timer);
-  }, [reminders]);
+  }, [reminders, carePlan]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -263,16 +307,61 @@ export function App() {
 
   const showToast = (msg: string) => setToastMessage(msg);
 
+  const handleTrackSearchQuery = useCallback(async (rawQuery: string) => {
+    const clean = rawQuery.trim();
+    if (clean.length < 3) return;
+    if (clean.toLowerCase() === lastTrackedQueryRef.current) return;
+    lastTrackedQueryRef.current = clean.toLowerCase();
+
+    const detected = detectQueryLanguage(clean);
+    const planId = `care-${Date.now()}`;
+    const instantSlots = buildLocalCareReminderSlots(clean, detected.code);
+
+    setCarePlan((prev) => ({
+      ...prev,
+      id: planId,
+      lastQuery: clean,
+      detectedLanguage: detected.code,
+      languageLabel: detected.label,
+      updatedAt: Date.now(),
+      slots: instantSlots,
+    }));
+
+    // Asynchronously personalize via Gemini AI for any language or condition
+    const aiResult = await fetchAiCareReminderSlots(clean, detected.code);
+    if (aiResult) {
+      setCarePlan((prev) => {
+        if (prev.id !== planId) return prev;
+        return {
+          ...prev,
+          detectedLanguage: aiResult.detectedLanguage,
+          languageLabel: aiResult.languageLabel,
+          slots: aiResult.slots,
+        };
+      });
+    }
+  }, []);
+
   const handleEnableNotifications = async () => {
     const result = await requestMedicineNotificationPermission();
     setNotificationPermission(result);
     if (result === 'granted') {
-      showToast('Medicine Reminder Notifications enabled ✓ (অ্যালার্ম চালু হয়েছে)');
+      setCarePlan((prev) => ({ ...prev, enabled: true, promptDismissed: true }));
+      showToast('Health Care Reminders enabled ✓ (স্মার্ট রিমাইন্ডার চালু হয়েছে)');
     } else if (result === 'denied') {
-      showToast('Browser notifications blocked. In-app audio alarms will still work.');
+      showToast('Browser notifications blocked. In-app caring check-ins will still appear.');
     } else {
-      showToast('Using in-app sound & toast alarms for medicine reminders.');
+      showToast('Using in-app sound & toast reminders.');
     }
+  };
+
+  const handleTestCareSlot = async (slot: CareReminderSlot) => {
+    if (notificationPermission !== 'granted') {
+      const result = await requestMedicineNotificationPermission();
+      setNotificationPermission(result);
+    }
+    await dispatchCareReminderNotification(slot);
+    showToast(`${slot.title}: ${slot.body}`);
   };
 
   const handleTestReminderAlarm = () => {
@@ -511,6 +600,14 @@ export function App() {
             locatingGps={locatingGps}
             reminders={reminders}
             notificationPermission={notificationPermission}
+            carePlan={carePlan}
+            onTrackSearch={(q) => {
+              void handleTrackSearchQuery(q);
+            }}
+            onOpenNotificationSettings={() => setNotifSettingsOpen(true)}
+            onDismissCarePrompt={() =>
+              setCarePlan((prev) => ({ ...prev, promptDismissed: true }))
+            }
             onEnableNotifications={() => {
               void handleEnableNotifications();
             }}
@@ -576,6 +673,9 @@ export function App() {
         {screen.type === 'ai_assistant' && (
           <AiSymptomCheckerView
             selectedDistrict={selectedDistrict}
+            onTrackSearch={(q) => {
+              void handleTrackSearchQuery(q);
+            }}
             onBack={() => setScreen({ type: 'home' })}
             onOpenDepartment={(departmentId) =>
               setScreen({ type: 'department', departmentId, from: 'ai_assistant' })
@@ -676,6 +776,9 @@ export function App() {
         {screen.type === 'medicine_az' && (
           <MedicineAtoZView
             initialQuery={screen.initialQuery}
+            onTrackSearch={(q) => {
+              void handleTrackSearchQuery(q);
+            }}
             onOpenDepartment={(departmentId) =>
               setScreen({ type: 'department', departmentId, from: 'home' })
             }
@@ -715,6 +818,41 @@ export function App() {
           </div>
         </div>
       )}
+
+      {/* Smart Search-Based Notification Settings Modal */}
+      <NotificationSettingsModal
+        open={notifSettingsOpen}
+        onClose={() => setNotifSettingsOpen(false)}
+        carePlan={carePlan}
+        notificationPermission={notificationPermission}
+        onEnablePermission={() => {
+          void handleEnableNotifications();
+        }}
+        onToggleCareEnabled={() => {
+          setCarePlan((prev) => {
+            const nextEnabled = !prev.enabled;
+            showToast(
+              nextEnabled
+                ? 'Search-Based Care Reminders turned ON'
+                : 'Search-Based Care Reminders turned OFF'
+            );
+            return { ...prev, enabled: nextEnabled };
+          });
+        }}
+        onTestCareSlot={(slot) => {
+          void handleTestCareSlot(slot);
+        }}
+        onClearCareHistory={() => {
+          lastTrackedQueryRef.current = '';
+          setCarePlan((prev) => ({
+            ...prev,
+            lastQuery: '',
+            slots: [],
+            updatedAt: Date.now(),
+          }));
+          showToast('Cleared active search-based reminders.');
+        }}
+      />
 
       {/* Emergency SOS Directory Modal */}
       <SosModal

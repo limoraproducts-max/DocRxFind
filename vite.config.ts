@@ -34,19 +34,19 @@ export default defineConfig(() => {
           categories: ['medical', 'health', 'utilities'],
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/pwa-192x192.png?v=2',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/pwa-512x512.png?v=2',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png?v=2',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -54,6 +54,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cacheId: 'docrxfind-cache-v2',
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2,wav}'],
           navigateFallbackDenylist: [/^\/api\//],
@@ -90,7 +92,7 @@ export default defineConfig(() => {
               urlPattern: /\/api\/(providers|emergency|user\/profile)/i,
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'doctors-khoj-api-cache',
+                cacheName: 'docrxfind-api-cache-v2',
                 networkTimeoutSeconds: 4,
                 expiration: {
                   maxEntries: 40,

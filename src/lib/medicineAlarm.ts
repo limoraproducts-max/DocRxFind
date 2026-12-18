@@ -58,27 +58,68 @@ export function playMedicineReminderChime(): void {
   }
 }
 
+export async function showCrossPlatformNotification(
+  title: string,
+  body: string,
+  tag: string
+): Promise<boolean> {
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    Notification.permission !== 'granted'
+  ) {
+    return false;
+  }
+
+  // Prefer Service Worker registration.showNotification so Android Chrome & installed PWAs work reliably
+  if ('serviceWorker' in navigator) {
+    try {
+      const reg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1200)),
+      ]);
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, {
+          body,
+          icon: '/pwa-512x512.png',
+          badge: '/pwa-192x192.png',
+          tag,
+          data: { url: '/' },
+        });
+        return true;
+      }
+    } catch {
+      // Fall through to standard Notification constructor
+    }
+  }
+
+  try {
+    new Notification(title, {
+      body,
+      icon: '/pwa-512x512.png',
+      tag,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function triggerMedicineBrowserNotification(
   medicineName: string,
   slotLabelBn: string
 ): boolean {
   playMedicineReminderChime();
-  if (
+  void showCrossPlatformNotification(
+    'DocRxFind — Medicine Reminder (ওষুধ খাওয়ার সময়)',
+    `${medicineName} · ${slotLabelBn}`,
+    `dk-med-${medicineName}`
+  );
+  return (
     typeof window !== 'undefined' &&
     'Notification' in window &&
     Notification.permission === 'granted'
-  ) {
-    try {
-      new Notification('DocRxFind — Medicine Reminder (ওষুধ খাওয়ার সময়)', {
-        body: `${medicineName} · ${slotLabelBn}`,
-        tag: `dk-med-${medicineName}`,
-      });
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  );
 }
 
 /**

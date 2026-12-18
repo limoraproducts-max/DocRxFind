@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
+  Globe,
   Loader2,
   LocateFixed,
   Lock,
@@ -18,8 +19,21 @@ interface LocationSuggestion {
   id: string;
   label: string;
   shortLabel: string;
+  area?: string;
+  town?: string;
+  state?: string;
+  country?: string;
   coordinates: { lat: number; lng: number };
 }
+
+const GLOBAL_POPULAR_LOCALITIES: DistrictOption[] = [
+  { id: 'gl-islampur', nameEn: 'Islampur, Uttar Dinajpur', nameBn: 'ইসলামপুর', fullLabel: 'Islampur, Uttar Dinajpur, West Bengal, India', lat: 26.2651, lng: 88.1897, isCustom: true },
+  { id: 'gl-delhi', nameEn: 'Connaught Place, New Delhi', nameBn: 'নয়াদিল্লি', fullLabel: 'Connaught Place, New Delhi, India', lat: 28.6315, lng: 77.2167, isCustom: true },
+  { id: 'gl-mumbai', nameEn: 'Andheri West, Mumbai', nameBn: 'মুম্বাই', fullLabel: 'Andheri West, Mumbai, Maharashtra, India', lat: 19.1197, lng: 72.8464, isCustom: true },
+  { id: 'gl-dhaka', nameEn: 'Dhanmondi, Dhaka', nameBn: 'ধানমন্ডি, ঢাকা', fullLabel: 'Dhanmondi, Dhaka, Bangladesh', lat: 23.7461, lng: 90.3742, isCustom: true },
+  { id: 'gl-london', nameEn: 'Westminster, London', nameBn: 'লন্ডন, UK', fullLabel: 'Westminster, London, United Kingdom', lat: 51.4975, lng: -0.1357, isCustom: true },
+  { id: 'gl-nyc', nameEn: 'Manhattan, New York', nameBn: 'নিউ ইয়র্ক, USA', fullLabel: 'Manhattan, New York, NY, USA', lat: 40.7831, lng: -73.9712, isCustom: true },
+];
 
 interface HyperLocalLocationPickerProps {
   selectedLocation: DistrictOption;
@@ -49,7 +63,7 @@ export function HyperLocalLocationPicker({
     }
   }, [open]);
 
-  // Debounced live hyper-local search (villages, towns, localities, landmarks, 6-digit PIN codes)
+  // Debounced live hyper-local & worldwide autocomplete (villages, towns, streets, PIN/ZIP codes, global cities)
   useEffect(() => {
     const trimmed = query.trim();
     if (!open || trimmed.length < 2) {
@@ -85,7 +99,7 @@ export function HyperLocalLocationPicker({
       } finally {
         setSearching(false);
       }
-    }, 350);
+    }, 320);
 
     return () => {
       window.clearTimeout(timer);
@@ -94,10 +108,11 @@ export function HyperLocalLocationPicker({
   }, [query, open]);
 
   const handleApplySuggestion = (item: LocationSuggestion) => {
+    const primaryName = item.shortLabel || item.label.split(',')[0].trim();
     onSelectLocation({
       id: `loc-${item.id}`,
-      nameEn: item.shortLabel || item.label.split(',')[0].trim(),
-      nameBn: item.shortLabel || item.label.split(',')[0].trim(),
+      nameEn: primaryName,
+      nameBn: primaryName,
       fullLabel: item.label,
       lat: item.coordinates.lat,
       lng: item.coordinates.lng,
@@ -127,7 +142,7 @@ export function HyperLocalLocationPicker({
         handleApplySuggestion(data.results[0]);
       } else {
         setSearchError(
-          `No exact map match for "${trimmed}". Try adding district/city or 6-digit PIN code.`
+          `No exact map match for "${trimmed}". Try adding district, state, country, or PIN/ZIP code.`
         );
       }
     } catch {
@@ -163,10 +178,15 @@ export function HyperLocalLocationPicker({
           type="button"
           onClick={onDetectGps}
           disabled={locatingGps}
+          title="Use My Current Location (GPS)"
           className="min-h-[40px] px-2.5 rounded-xl bg-white/15 hover:bg-white/22 text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
         >
-          <LocateFixed className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span>{locatingGps ? 'GPS...' : 'GPS'}</span>
+          {locatingGps ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+          ) : (
+            <LocateFixed className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          )}
+          <span>{locatingGps ? 'Detecting...' : 'Use GPS'}</span>
         </button>
 
         <button
@@ -181,14 +201,15 @@ export function HyperLocalLocationPicker({
       </div>
 
       {open && (
-        <div className="absolute left-0 right-0 mt-2 bg-white text-slate-900 rounded-2xl border border-[#E2E8F0] shadow-2xl p-3 z-40 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+        <div className="absolute left-0 right-0 mt-2 bg-white text-slate-900 rounded-2xl border border-[#E2E8F0] shadow-2xl p-3.5 z-40 space-y-3">
+          <div className="flex items-start justify-between gap-2">
             <div>
-              <p className="text-xs font-extrabold text-slate-900">
-                Enter Any Village, Town, Locality, Landmark or PIN Code
+              <p className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-[#00897B]" aria-hidden="true" />
+                <span>Search Any Village, Town, Locality, Street or PIN/ZIP Worldwide</span>
               </p>
               <p className="text-[11px] font-semibold text-[#00897B]">
-                যেকোনো গ্রাম, শহর, পাড়া, ল্যান্ডমার্ক বা ৬ সংখ্যার পিন কোড লিখুন
+                যেকোনো গ্রাম, শহর, পাড়া, রাস্তা বা পিন/জিপ কোড লিখুন (যেমন: Islampur, 711314, London)
               </p>
             </div>
             <button
@@ -201,6 +222,24 @@ export function HyperLocalLocationPicker({
             </button>
           </div>
 
+          {/* Prominent Use My Current Location (GPS) Action */}
+          <button
+            type="button"
+            onClick={() => {
+              onDetectGps();
+              setOpen(false);
+            }}
+            disabled={locatingGps}
+            className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#E0F2F1] hover:bg-[#B2DFDB] text-[#00695C] text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <LocateFixed className="w-4 h-4 shrink-0" />
+            <span>
+              {locatingGps
+                ? 'Detecting exact area via GPS...'
+                : 'Use My Current Location (GPS) · বর্তমান লোকেশন'}
+            </span>
+          </button>
+
           <form onSubmit={handleManualSubmit} className="flex items-center gap-2">
             <div className="relative flex-1 min-w-0">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -209,7 +248,7 @@ export function HyperLocalLocationPicker({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="e.g. Shyampur, Ballygunge, 700019, 711314, Sector V..."
+                placeholder="Type village, town, street, PIN/ZIP or city (e.g. Islampur, Dhaka, 10001)..."
                 className="w-full min-h-[42px] pl-9 pr-8 rounded-xl bg-[#F5F7F8] border border-[#E2E8F0] focus:border-[#00897B] text-xs font-semibold text-slate-900 focus:outline-none"
               />
               {query && (
@@ -242,11 +281,11 @@ export function HyperLocalLocationPicker({
             </p>
           )}
 
-          {/* Live Hyper-Local Suggestions */}
+          {/* Live Hyper-Local & Global Autocomplete Suggestions */}
           {suggestions.length > 0 && (
-            <div className="space-y-1 max-h-52 overflow-y-auto">
+            <div className="space-y-1 max-h-56 overflow-y-auto">
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
-                Matching Localities &amp; PIN Codes
+                Matching Areas, Towns, PIN/ZIP &amp; Global Places
               </p>
               {suggestions.map((item) => (
                 <button
@@ -267,27 +306,14 @@ export function HyperLocalLocationPicker({
             </div>
           )}
 
-          {/* Quick Popular Areas & Towns (Optional shortcuts — not a restriction) */}
-          <div className="space-y-1.5 pt-1 border-t border-slate-100">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                Quick Shortcuts (দ্রুত বাছাই)
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  onDetectGps();
-                  setOpen(false);
-                }}
-                className="text-[11px] font-extrabold text-[#00897B] hover:text-[#00695C] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <LocateFixed className="w-3.5 h-3.5" />
-                <span>Use Exact GPS</span>
-              </button>
-            </div>
+          {/* Popular Local & Global Shortcuts (Optional convenience, no restriction) */}
+          <div className="space-y-2 pt-1 border-t border-slate-100">
+            <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+              Popular Localities &amp; Global Cities (অন্য যেকোনো জায়গা উপরে লিখুন)
+            </p>
             <div className="grid grid-cols-2 gap-1 max-h-40 overflow-y-auto">
-              {WEST_BENGAL_DISTRICTS.map((dist) => {
-                const active = !selectedLocation.isCustom && dist.id === selectedLocation.id;
+              {[...GLOBAL_POPULAR_LOCALITIES, ...WEST_BENGAL_DISTRICTS].map((dist) => {
+                const active = dist.id === selectedLocation.id;
                 return (
                   <button
                     key={dist.id}
@@ -302,9 +328,7 @@ export function HyperLocalLocationPicker({
                         : 'hover:bg-slate-50 text-slate-700'
                     }`}
                   >
-                    <span className="truncate">
-                      {dist.nameEn}
-                    </span>
+                    <span className="truncate">{dist.nameEn}</span>
                     {active && <CheckCircle2 className="w-3.5 h-3.5 text-[#00897B] shrink-0" />}
                   </button>
                 );

@@ -23,6 +23,7 @@ import { Medical3DIcon } from './Medical3DIcon';
 
 interface AiSymptomCheckerViewProps {
   selectedDistrict: DistrictOption;
+  onTrackSearch?: (query: string) => void;
   onBack: () => void;
   onOpenDepartment: (deptId: DepartmentSlug) => void;
   onOpenEmergencySos: () => void;
@@ -91,6 +92,7 @@ type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
 
 export function AiSymptomCheckerView({
   selectedDistrict,
+  onTrackSearch,
   onBack,
   onOpenDepartment,
   onOpenEmergencySos,
@@ -191,6 +193,7 @@ export function AiSymptomCheckerView({
   const handleSend = async (overrideText?: string) => {
     const cleanText = (overrideText ?? inputText).trim();
     if (!cleanText || sending) return;
+    onTrackSearch?.(cleanText);
 
     const userMsg: SymptomMessage = {
       id: `u-${Date.now()}`,

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -49,12 +49,14 @@ interface AiMedicineGuideResponse {
 
 interface MedicineAtoZViewProps {
   initialQuery?: string;
+  onTrackSearch?: (query: string) => void;
   onOpenDepartment?: (deptId: DepartmentSlug) => void;
   onBack: () => void;
 }
 
 export function MedicineAtoZView({
   initialQuery = '',
+  onTrackSearch,
   onOpenDepartment,
   onBack,
 }: MedicineAtoZViewProps) {
@@ -98,9 +100,19 @@ export function MedicineAtoZView({
     return DISEASE_QUICK_FILTERS.filter((f) => f.group === conditionGroup);
   }, [conditionGroup]);
 
+  useEffect(() => {
+    const clean = query.trim();
+    if (clean.length < 3 || !onTrackSearch) return;
+    const timer = window.setTimeout(() => {
+      onTrackSearch(clean);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [query, onTrackSearch]);
+
   const handleFetchAiMedicineGuide = async (searchTerm?: string) => {
     const clean = (searchTerm ?? query).trim();
     if (clean.length < 2 || aiLoading) return;
+    onTrackSearch?.(clean);
     setAiLoading(true);
     setAiError(null);
     try {

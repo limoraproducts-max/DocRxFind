@@ -1,3 +1,4 @@
+import { GoogleGenAI } from '@google/genai';
 import { Router } from 'express';
 import { inferHospitalOwnership } from '../../src/data/hospitalCostGuide.ts';
 import type {
@@ -9,6 +10,15 @@ import type {
 } from '../../src/types/healthcare.ts';
 
 const USER_AGENT = 'DocRxFindHealthcareApp/1.0 (+https://docrxfind.app)';
+
+function getGeminiLocationClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
 
 function getServerMapsKey(): string {
   return (
@@ -47,10 +57,29 @@ interface CacheEntry<T> {
   value: T;
   expiresAt: number;
 }
-const reverseCache = new Map<string, CacheEntry<{ label: string; shortLabel: string }>>();
+interface ReverseLocationResult {
+  label: string;
+  shortLabel: string;
+  area?: string;
+  town?: string;
+  state?: string;
+  country?: string;
+}
+const reverseCache = new Map<string, CacheEntry<ReverseLocationResult>>();
 const searchCache = new Map<
   string,
-  CacheEntry<Array<{ id: string; label: string; shortLabel: string; coordinates: GeoCoordinates }>>
+  CacheEntry<
+    Array<{
+      id: string;
+      label: string;
+      shortLabel: string;
+      area?: string;
+      town?: string;
+      state?: string;
+      country?: string;
+      coordinates: GeoCoordinates;
+    }>
+  >
 >();
 const nearbyCache = new Map<string, CacheEntry<HealthcareProvider[]>>();
 
@@ -231,13 +260,36 @@ interface NominatimItem {
   extratags?: Record<string, string | undefined>;
 }
 
+function extractStructuredAddress(address?: Record<string, string | undefined>) {
+  if (!address) {
+    return { area: '', town: '', state: '', country: '' };
+  }
+  const area =
+    address.neighbourhood ||
+    address.hamlet ||
+    address.village ||
+    address.suburb ||
+    address.locality ||
+    address.quarter ||
+    address.road ||
+    '';
+  const town =
+    address.town ||
+    address.city ||
+    address.municipality ||
+    address.city_district ||
+    address.county ||
+    address.state_district ||
+    '';
+  const state = address.state || address.region || '';
+  const country = address.country || '';
+  return { area, town, state, country };
+}
+
 function buildShortLocationLabel(address?: Record<string, string | undefined>, fallback?: string): string {
   if (!address) return fallback || 'Selected Location';
-  const parts = [
-    address.suburb || address.village || address.town || address.city_district || address.county,
-    address.city || address.state_district,
-    address.state,
-  ].filter((p): p is string => Boolean(p && p.trim().length > 0));
+  const { area, town, state, country } = extractStructuredAddress(address);
+  const parts = [area, town, state, country].filter((p) => p && p.trim().length > 0);
   const unique = Array.from(new Set(parts));
   return unique.length > 0 ? unique.slice(0, 3).join(', ') : fallback || 'Selected Location';
 }
@@ -326,6 +378,11 @@ async function fetchNominatimNearby(
           bn: 'ডায়াগনস্টিক ও প্যাথলজি সেন্টার',
           hi: 'डायग्नोस्टिक एवं पैथोलॉजी सेंटर',
         },
+        pharmacy: {
+          en: 'Pharmacy & Medical Store',
+          bn: 'ফার্মেসি ও ওষুধের দোকান',
+          hi: 'फार्मेसी एवं मेडिकल स्टोर',
+        },
         blood_bank: {
           en: 'Nearby Blood Bank & Transfusion Center',
           bn: 'কাছাকাছি ব্লাড ব্যাংক',
@@ -386,6 +443,8 @@ async function fetchNominatimNearby(
             ? 'Call blood desk to confirm live group availability'
             : category === 'diagnostic'
             ? 'Pathology & Lab Services'
+            : category === 'pharmacy'
+            ? 'Medicines & Pharmacy Store'
             : 'Local Clinic / Chamber',
         facilityName: locality ? textAll(locality) : undefined,
         address: textAll(displayAddress),
@@ -471,15 +530,16 @@ locationRouter.get('/location/reverse', async (req, res) => {
   }
 
   try {
-    const nomUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${coords.lat}&lon=${coords.lng}&addressdetails=1`;
+    const nomUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${coords.lat}&lon=${coords.lng}&zoom=18&addressdetails=1`;
     const nRes = await fetch(nomUrl, {
       headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' },
     });
     if (nRes.ok) {
       const nData = (await nRes.json()) as NominatimItem;
+      const structured = extractStructuredAddress(nData.address);
       const shortLabel = buildShortLocationLabel(nData.address, nData.display_name);
       const label = nData.display_name || shortLabel;
-      const result = { label, shortLabel };
+      const result: ReverseLocationResult = { label, shortLabel, ...structured };
       setCached(reverseCache, cacheKey, result, 15 * 60 * 1000);
       res.json({ ...result, coordinates: coords });
       return;
@@ -508,9 +568,10 @@ locationRouter.get('/location/search', async (req, res) => {
   }
 
   const mapsKey = getServerMapsKey();
+  const isIndianPin = /^\d{6}$/.test(q);
   if (mapsKey) {
     try {
-      const geoUrl = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(q)}&region=in&key=${encodeURIComponent(mapsKey)}`;
+      const geoUrl = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(q)}${isIndianPin ? '&region=in' : ''}&key=${encodeURIComponent(mapsKey)}`;
       const gRes = await fetch(geoUrl);
       if (gRes.ok) {
         const gData = (await gRes.json()) as {
@@ -557,7 +618,7 @@ locationRouter.get('/location/search', async (req, res) => {
     const url = new URL('https://nominatim.openstreetmap.org/search');
     url.searchParams.set('q', q);
     url.searchParams.set('format', 'jsonv2');
-    url.searchParams.set('limit', '5');
+    url.searchParams.set('limit', '7');
     url.searchParams.set('addressdetails', '1');
     if (indiaOnly) url.searchParams.set('countrycodes', 'in');
 
@@ -572,7 +633,7 @@ locationRouter.get('/location/search', async (req, res) => {
   try {
     // Support 6-digit Indian PIN codes directly via India Post + Nominatim for village/locality precision
     const pinMatch = q.match(/\b(\d{6})\b/);
-    let pinHintQueries: Array<{ label: string; shortLabel: string; searchTerm: string }> = [];
+    let pinHintQueries: Array<{ label: string; shortLabel: string; searchTerm: string; state?: string; district?: string }> = [];
 
     if (pinMatch) {
       const pin = pinMatch[1];
@@ -600,13 +661,15 @@ locationRouter.get('/location/search', async (req, res) => {
               const name = po.Name || po.Block || pin;
               const district = po.District || '';
               const state = po.State || 'India';
-              const shortLabel = [name, district, pin].filter(Boolean).join(', ');
-              const label = [name, po.Block !== name ? po.Block : '', district, state, pin]
+              const shortLabel = [name, district, state].filter(Boolean).join(', ');
+              const label = [name, po.Block !== name ? po.Block : '', district, state, 'India', pin]
                 .filter(Boolean)
                 .join(', ');
               return {
                 label,
                 shortLabel,
+                state,
+                district,
                 searchTerm: [name, district, state, pin].filter(Boolean).join(', '),
               };
             });
@@ -617,15 +680,14 @@ locationRouter.get('/location/search', async (req, res) => {
       }
     }
 
-    let items = await queryNominatim(true);
+    // Query worldwide Nominatim directly (or India-first when a 6-digit Indian PIN code is detected)
+    let items = isIndianPin ? await queryNominatim(true) : await queryNominatim(false);
     if (items.length === 0 && pinHintQueries.length > 0) {
-      // Geocode the primary India Post locality + district
       const primaryUrl = new URL('https://nominatim.openstreetmap.org/search');
       primaryUrl.searchParams.set('q', pinHintQueries[0].searchTerm);
       primaryUrl.searchParams.set('format', 'jsonv2');
-      primaryUrl.searchParams.set('limit', '5');
+      primaryUrl.searchParams.set('limit', '6');
       primaryUrl.searchParams.set('addressdetails', '1');
-      primaryUrl.searchParams.set('countrycodes', 'in');
       const fallbackRes = await fetch(primaryUrl.toString(), {
         headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' },
       });
@@ -634,22 +696,98 @@ locationRouter.get('/location/search', async (req, res) => {
         if (Array.isArray(data)) items = data;
       }
     }
-    if (items.length === 0) {
+    if (items.length === 0 && isIndianPin) {
       items = await queryNominatim(false);
     }
 
-    const mapped = items
+    let mapped = items
       .filter((it) => Number.isFinite(Number(it.lat)) && Number.isFinite(Number(it.lon)))
-      .slice(0, 6)
+      .slice(0, 7)
       .map((it, idx) => {
         const full = it.display_name || it.name || q;
+        const structured = extractStructuredAddress(it.address);
         return {
           id: String(it.place_id ?? `nom-${idx}`),
           label: full,
           shortLabel: buildShortLocationLabel(it.address, full.split(',').slice(0, 3).join(',')),
+          ...structured,
           coordinates: { lat: Number(it.lat), lng: Number(it.lon) },
         };
       });
+
+    // Gemini location intelligence fallback for any tiny village, spelling variation, or global landmark
+    if (mapped.length === 0) {
+      const ai = getGeminiLocationClient();
+      if (ai) {
+        try {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            store: false,
+            system_instruction:
+              'You are a worldwide geographic resolver. Given any village, town, neighborhood, street, ZIP/PIN code, or landmark globally, return up to 3 most likely real geographic matches with accurate latitude/longitude, local area/town, state, and country.',
+            input: `Resolve geographic location suggestions worldwide for: "${q}"`,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  matches: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        shortLabel: { type: 'string' },
+                        fullLabel: { type: 'string' },
+                        area: { type: 'string' },
+                        town: { type: 'string' },
+                        state: { type: 'string' },
+                        country: { type: 'string' },
+                        lat: { type: 'number' },
+                        lng: { type: 'number' },
+                      },
+                      required: ['shortLabel', 'fullLabel', 'area', 'town', 'state', 'country', 'lat', 'lng'],
+                    },
+                  },
+                },
+                required: ['matches'],
+              },
+            },
+          });
+
+          const parsed = JSON.parse((interaction.output_text ?? '{}').trim()) as {
+            matches?: Array<{
+              shortLabel: string;
+              fullLabel: string;
+              area: string;
+              town: string;
+              state: string;
+              country: string;
+              lat: number;
+              lng: number;
+            }>;
+          };
+
+          if (Array.isArray(parsed.matches) && parsed.matches.length > 0) {
+            mapped = parsed.matches
+              .filter((m) => Number.isFinite(m.lat) && Number.isFinite(m.lng))
+              .slice(0, 4)
+              .map((m, i) => ({
+                id: `gem-${i}-${m.lat.toFixed(3)}`,
+                label: m.fullLabel || m.shortLabel,
+                shortLabel: m.shortLabel,
+                area: m.area,
+                town: m.town,
+                state: m.state,
+                country: m.country,
+                coordinates: { lat: m.lat, lng: m.lng },
+              }));
+          }
+        } catch {
+          // Return empty list if AI location lookup cannot resolve
+        }
+      }
+    }
 
     // If India Post returned specific villages/localities for a PIN code and we have coordinates, prepend crisp village labels
     if (pinHintQueries.length > 0 && mapped.length > 0) {
@@ -658,9 +796,13 @@ locationRouter.get('/location/search', async (req, res) => {
         id: `pin-${pinMatch![1]}-${i}`,
         label: hint.label,
         shortLabel: hint.shortLabel,
+        area: hint.shortLabel.split(',')[0]?.trim(),
+        town: hint.district,
+        state: hint.state,
+        country: 'India',
         coordinates: baseCoords,
       }));
-      const merged = [...pinEntries, ...mapped].slice(0, 6);
+      const merged = [...pinEntries, ...mapped].slice(0, 7);
       setCached(searchCache, cacheKey, merged, 10 * 60 * 1000);
       res.json({ results: merged });
       return;
@@ -732,15 +874,26 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
           ),
         ]
     : [
-        fetchNominatimNearby(coords, 'hospital', 'hospital', radiusDeg),
-        fetchNominatimNearby(coords, 'government hospital', 'hospital', 0.35),
+        fetchNominatimNearby(coords, 'doctor', 'doctor', radiusDeg),
         fetchNominatimNearby(coords, 'clinic', 'doctor', radiusDeg),
-        fetchNominatimNearby(coords, 'blood bank', 'blood_bank', 0.42),
+        fetchNominatimNearby(coords, 'hospital', 'hospital', radiusDeg),
         fetchNominatimNearby(coords, 'diagnostic', 'diagnostic', radiusDeg),
+        fetchNominatimNearby(coords, 'pharmacy', 'pharmacy', radiusDeg),
+        fetchNominatimNearby(coords, 'blood bank', 'blood_bank', 0.42),
       ];
 
   const batches = await Promise.all(tasks);
-  const combined = batches.flat();
+  let combined = batches.flat();
+
+  // If sparse rural area worldwide has very few results in 28km, expand smoothly to ~55km
+  if (!department && combined.length < 3) {
+    const wideBatches = await Promise.all([
+      fetchNominatimNearby(coords, 'hospital', 'hospital', 0.55),
+      fetchNominatimNearby(coords, 'pharmacy', 'pharmacy', 0.55),
+      fetchNominatimNearby(coords, 'clinic', 'doctor', 0.55),
+    ]);
+    combined = [...combined, ...wideBatches.flat()];
+  }
 
   // Deduplicate by normalized name + proximity
   const seen = new Set<string>();
