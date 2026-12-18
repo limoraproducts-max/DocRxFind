@@ -1,0 +1,624 @@
+import { WEST_BENGAL_DISTRICTS } from '../data/doctorsKhojData';
+import type { HealthcareProvider, ProviderCategory } from '../types/healthcare';
+
+export interface LocationSuggestion {
+  id: string;
+  label: string;
+  shortLabel: string;
+  area?: string;
+  town?: string;
+  state?: string;
+  country?: string;
+  coordinates: { lat: number; lng: number };
+}
+
+interface PhotonFeature {
+  properties?: {
+    osm_id?: number;
+    osm_key?: string;
+    osm_value?: string;
+    name?: string;
+    street?: string;
+    locality?: string;
+    district?: string;
+    city?: string;
+    county?: string;
+    state?: string;
+    country?: string;
+    postcode?: string;
+  };
+  geometry?: {
+    coordinates?: [number, number];
+  };
+}
+
+interface PostalPostOffice {
+  Name?: string;
+  Block?: string;
+  District?: string;
+  State?: string;
+  Pincode?: string;
+}
+
+const INDIA_PIN_PREFIX_COORDS: Record<string, { name: string; state: string; lat: number; lng: number }> = {
+  '700': { name: 'Kolkata', state: 'West Bengal', lat: 22.5726, lng: 88.3639 },
+  '711': { name: 'Howrah', state: 'West Bengal', lat: 22.5958, lng: 88.2636 },
+  '712': { name: 'Hooghly', state: 'West Bengal', lat: 22.8963, lng: 88.2461 },
+  '713': { name: 'Bardhaman', state: 'West Bengal', lat: 23.2324, lng: 87.8615 },
+  '721': { name: 'Medinipur', state: 'West Bengal', lat: 22.4257, lng: 87.3199 },
+  '722': { name: 'Bankura', state: 'West Bengal', lat: 23.2313, lng: 87.0784 },
+  '723': { name: 'Purulia', state: 'West Bengal', lat: 23.3322, lng: 86.3616 },
+  '731': { name: 'Birbhum', state: 'West Bengal', lat: 23.8402, lng: 87.6186 },
+  '732': { name: 'Malda', state: 'West Bengal', lat: 25.0108, lng: 88.1411 },
+  '733': { name: 'Islampur / Raiganj', state: 'West Bengal', lat: 26.2651, lng: 88.1897 },
+  '734': { name: 'Siliguri / Darjeeling', state: 'West Bengal', lat: 26.7271, lng: 88.3953 },
+  '735': { name: 'Jalpaiguri', state: 'West Bengal', lat: 26.5435, lng: 88.7205 },
+  '736': { name: 'Cooch Behar', state: 'West Bengal', lat: 26.3452, lng: 89.4482 },
+  '741': { name: 'Nadia', state: 'West Bengal', lat: 23.4013, lng: 88.4902 },
+  '742': { name: 'Murshidabad', state: 'West Bengal', lat: 24.0984, lng: 88.2684 },
+  '743': { name: '24 Parganas', state: 'West Bengal', lat: 22.6845, lng: 88.4412 },
+  '110': { name: 'New Delhi', state: 'Delhi', lat: 28.6139, lng: 77.209 },
+  '400': { name: 'Mumbai', state: 'Maharashtra', lat: 19.076, lng: 72.8777 },
+  '560': { name: 'Bengaluru', state: 'Karnataka', lat: 12.9716, lng: 77.5946 },
+  '600': { name: 'Chennai', state: 'Tamil Nadu', lat: 13.0827, lng: 80.2707 },
+  '500': { name: 'Hyderabad', state: 'Telangana', lat: 17.385, lng: 78.4867 },
+  '751': { name: 'Bhubaneswar', state: 'Odisha', lat: 20.2961, lng: 85.8245 },
+  '781': { name: 'Guwahati', state: 'Assam', lat: 26.1445, lng: 91.7362 },
+  '800': { name: 'Patna', state: 'Bihar', lat: 25.5941, lng: 85.1376 },
+};
+
+const KNOWN_LOCALITIES_INDEX: Array<{
+  keywords: string[];
+  shortLabel: string;
+  label: string;
+  lat: number;
+  lng: number;
+}> = [
+  ...WEST_BENGAL_DISTRICTS.map((d) => ({
+    keywords: [d.nameEn.toLowerCase(), d.nameBn],
+    shortLabel: d.nameEn,
+    label: `${d.nameEn}, West Bengal, India`,
+    lat: d.lat,
+    lng: d.lng,
+  })),
+  {
+    keywords: ['shyampur', '711314', '711315'],
+    shortLabel: 'Shyampur, Howrah',
+    label: 'Shyampur, Howrah, West Bengal, India',
+    lat: 22.3034,
+    lng: 88.0564,
+  },
+  {
+    keywords: ['andul', 'mouri', 'argori', '711302'],
+    shortLabel: 'Andul - Mouri, Howrah',
+    label: 'Andul - Mouri, Howrah, West Bengal 711302, India',
+    lat: 22.5812,
+    lng: 88.2028,
+  },
+  {
+    keywords: ['islampur', '733202'],
+    shortLabel: 'Islampur, Uttar Dinajpur',
+    label: 'Islampur, Uttar Dinajpur, West Bengal 733202, India',
+    lat: 26.2651,
+    lng: 88.1897,
+  },
+  {
+    keywords: ['dhaka', 'bangladesh'],
+    shortLabel: 'Dhaka, Bangladesh',
+    label: 'Dhaka, Bangladesh',
+    lat: 23.8103,
+    lng: 90.4125,
+  },
+  {
+    keywords: ['delhi', 'new delhi', '110001'],
+    shortLabel: 'New Delhi, India',
+    label: 'New Delhi, Delhi, India',
+    lat: 28.6139,
+    lng: 77.209,
+  },
+  {
+    keywords: ['mumbai', '400001'],
+    shortLabel: 'Mumbai, Maharashtra',
+    label: 'Mumbai, Maharashtra, India',
+    lat: 19.076,
+    lng: 72.8777,
+  },
+  {
+    keywords: ['london'],
+    shortLabel: 'London, United Kingdom',
+    label: 'London, United Kingdom',
+    lat: 51.5074,
+    lng: -0.1278,
+  },
+  {
+    keywords: ['new york', '10001', 'nyc'],
+    shortLabel: 'New York, USA',
+    label: 'New York, NY, United States',
+    lat: 40.7128,
+    lng: -74.006,
+  },
+];
+
+function combineSignals(parentSignal: AbortSignal | undefined, timeoutMs: number): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      window.clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
+function formatPhotonFeature(f: PhotonFeature, idx: number, fallbackQuery: string): LocationSuggestion | null {
+  const coords = f.geometry?.coordinates;
+  if (!Array.isArray(coords) || coords.length < 2) return null;
+  const lng = Number(coords[0]);
+  const lat = Number(coords[1]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+  const p = f.properties || {};
+  const area = p.locality || p.district || p.street || p.name || '';
+  const town = p.city || p.county || '';
+  const state = p.state || '';
+  const country = p.country || '';
+
+  const shortParts = Array.from(
+    new Set([p.name || area, town !== p.name ? town : '', state].filter((s) => s && s.trim()))
+  );
+  const fullParts = Array.from(
+    new Set([p.name, p.street, p.locality, p.district, town, state, p.postcode, country].filter((s) => s && s.trim()))
+  );
+
+  const shortLabel = shortParts.slice(0, 3).join(', ') || fallbackQuery;
+  const label = fullParts.join(', ') || shortLabel;
+
+  return {
+    id: `photon-${p.osm_id ?? idx}-${lat.toFixed(4)}`,
+    label,
+    shortLabel,
+    area: area || undefined,
+    town: town || undefined,
+    state: state || undefined,
+    country: country || undefined,
+    coordinates: { lat, lng },
+  };
+}
+
+async function fetchPhotonDirect(
+  query: string,
+  limit = 7,
+  parentSignal?: AbortSignal
+): Promise<LocationSuggestion[]> {
+  const { signal, cleanup } = combineSignals(parentSignal, 4800);
+  try {
+    const url = new URL('https://photon.komoot.io/api/');
+    url.searchParams.set('q', query);
+    url.searchParams.set('limit', String(limit));
+    url.searchParams.set('lang', 'en');
+    const res = await fetch(url.toString(), { signal });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { features?: PhotonFeature[] };
+    const features = Array.isArray(data.features) ? data.features : [];
+    return features
+      .map((f, idx) => formatPhotonFeature(f, idx, query))
+      .filter((item): item is LocationSuggestion => item !== null);
+  } catch {
+    return [];
+  } finally {
+    cleanup();
+  }
+}
+
+async function fetchIndiaPostDirect(
+  pin: string,
+  parentSignal?: AbortSignal
+): Promise<PostalPostOffice[]> {
+  const { signal, cleanup } = combineSignals(parentSignal, 4800);
+  try {
+    const res = await fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal });
+    if (!res.ok) return [];
+    const json = (await res.json()) as Array<{
+      Status?: string;
+      PostOffice?: PostalPostOffice[];
+    }>;
+    const offices = json?.[0]?.PostOffice;
+    return Array.isArray(offices) ? offices : [];
+  } catch {
+    return [];
+  } finally {
+    cleanup();
+  }
+}
+
+async function fetchServerSearch(
+  query: string,
+  parentSignal?: AbortSignal
+): Promise<LocationSuggestion[]> {
+  const { signal, cleanup } = combineSignals(parentSignal, 6500);
+  try {
+    const res = await fetch(`/api/location/search?q=${encodeURIComponent(query)}`, { signal });
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) return [];
+    const data = (await res.json()) as { results?: LocationSuggestion[] };
+    return Array.isArray(data.results) ? data.results : [];
+  } catch {
+    return [];
+  } finally {
+    cleanup();
+  }
+}
+
+async function fetchGeminiLocationFallback(
+  query: string,
+  parentSignal?: AbortSignal
+): Promise<LocationSuggestion[]> {
+  const { signal, cleanup } = combineSignals(parentSignal, 7500);
+  try {
+    const res = await fetch('/api/ai/resolve-location', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query }),
+      signal,
+    });
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) return [];
+    const data = (await res.json()) as { results?: LocationSuggestion[] };
+    return Array.isArray(data.results) ? data.results : [];
+  } catch {
+    return [];
+  } finally {
+    cleanup();
+  }
+}
+
+function getLocalFallbackMatches(
+  query: string,
+  indiaPostOffices: PostalPostOffice[],
+  pin?: string
+): LocationSuggestion[] {
+  const lower = query.toLowerCase();
+
+  // Check India Post offices paired with PIN prefix coordinates if Photon was unavailable
+  if (indiaPostOffices.length > 0 && pin) {
+    const prefix = pin.slice(0, 3);
+    const base = INDIA_PIN_PREFIX_COORDS[prefix] || {
+      name: indiaPostOffices[0].District || 'India',
+      state: indiaPostOffices[0].State || 'India',
+      lat: 22.5726,
+      lng: 88.3639,
+    };
+    return indiaPostOffices.slice(0, 4).map((po, i) => {
+      const name = po.Name || po.Block || pin;
+      const district = po.District || base.name;
+      const state = po.State || base.state;
+      const shortLabel = [name, district, state].filter(Boolean).join(', ');
+      return {
+        id: `local-pin-${pin}-${i}`,
+        label: [name, district, state, 'India', pin].filter(Boolean).join(', '),
+        shortLabel,
+        area: name,
+        town: district,
+        state,
+        country: 'India',
+        coordinates: { lat: base.lat, lng: base.lng },
+      };
+    });
+  }
+
+  // Match known localities index
+  const knownMatches = KNOWN_LOCALITIES_INDEX.filter((item) =>
+    item.keywords.some((kw) => kw.includes(lower) || lower.includes(kw))
+  ).map((item, idx) => ({
+    id: `known-${idx}-${item.lat.toFixed(3)}`,
+    label: item.label,
+    shortLabel: item.shortLabel,
+    coordinates: { lat: item.lat, lng: item.lng },
+  }));
+
+  if (knownMatches.length > 0) return knownMatches;
+
+  // Match Indian PIN prefix even offline
+  if (pin) {
+    const prefix = pin.slice(0, 3);
+    const region = INDIA_PIN_PREFIX_COORDS[prefix];
+    if (region) {
+      return [
+        {
+          id: `pin-prefix-${pin}`,
+          label: `PIN ${pin}, ${region.name}, ${region.state}, India`,
+          shortLabel: `${pin} · ${region.name}, ${region.state}`,
+          town: region.name,
+          state: region.state,
+          country: 'India',
+          coordinates: { lat: region.lat, lng: region.lng },
+        },
+      ];
+    }
+  }
+
+  return [];
+}
+
+/**
+ * Multi-source worldwide location & PIN/ZIP search:
+ * 1. Photon Komoot API (CORS-safe, fast on mobile browsers & APK WebViews)
+ * 2. India Post API (when 6-digit Indian PIN code detected, e.g. 711302)
+ * 3. Backend /api/location/search (Google Maps / Photon / Nominatim / India Post / Gemini)
+ * 4. Gemini AI /api/ai/resolve-location fallback
+ * 5. Local curated/PIN-prefix fallback when resolveOnSubmit=true
+ */
+export async function searchLocationsMultiSource(
+  rawQuery: string,
+  options?: { signal?: AbortSignal; resolveOnSubmit?: boolean }
+): Promise<LocationSuggestion[]> {
+  const q = rawQuery.trim();
+  if (q.length < 2) return [];
+  const signal = options?.signal;
+  const pinMatch = q.match(/\b(\d{6})\b/);
+  const pin = pinMatch?.[1];
+
+  // Step 1: Parallel direct CORS calls to Photon Komoot + India Post (when PIN detected)
+  const [photonPrimary, indiaPostOffices] = await Promise.all([
+    fetchPhotonDirect(q, 7, signal),
+    pin ? fetchIndiaPostDirect(pin, signal) : Promise.resolve([]),
+  ]);
+
+  if (signal?.aborted) return [];
+
+  let coordinateResults = photonPrimary;
+
+  // If India Post returned villages/post offices and Photon didn't match the raw PIN, resolve coordinates for the Post Office / District via Photon
+  if (coordinateResults.length === 0 && indiaPostOffices.length > 0) {
+    const first = indiaPostOffices[0];
+    const searchStr = [first.Name, first.District, first.State, 'India'].filter(Boolean).join(', ');
+    coordinateResults = await fetchPhotonDirect(searchStr, 4, signal);
+    if (coordinateResults.length === 0 && first.District) {
+      coordinateResults = await fetchPhotonDirect(
+        `${first.District}, ${first.State || 'India'}`,
+        4,
+        signal
+      );
+    }
+  }
+
+  if (signal?.aborted) return [];
+
+  // Merge India Post post office/village names with resolved coordinates
+  if (indiaPostOffices.length > 0 && coordinateResults.length > 0 && pin) {
+    const baseCoords = coordinateResults[0].coordinates;
+    const pinEntries: LocationSuggestion[] = indiaPostOffices.slice(0, 4).map((po, i) => {
+      const name = po.Name || po.Block || pin;
+      const district = po.District || '';
+      const state = po.State || 'India';
+      const shortLabel = [name, district, state].filter(Boolean).join(', ');
+      const label = [name, po.Block !== name ? po.Block : '', district, state, 'India', pin]
+        .filter(Boolean)
+        .join(', ');
+      return {
+        id: `pin-${pin}-${i}`,
+        label,
+        shortLabel,
+        area: name,
+        town: district,
+        state,
+        country: 'India',
+        coordinates: baseCoords,
+      };
+    });
+    return [...pinEntries, ...coordinateResults].slice(0, 8);
+  }
+
+  if (coordinateResults.length > 0) {
+    return coordinateResults;
+  }
+
+  // Step 2: Backend /api/location/search (includes Nominatim + India Post + Gemini fallback)
+  const serverResults = await fetchServerSearch(q, signal);
+  if (signal?.aborted) return [];
+  if (serverResults.length > 0) {
+    return serverResults;
+  }
+
+  // Step 3: Dedicated Gemini AI fallback
+  const aiQuery =
+    indiaPostOffices.length > 0 && pin
+      ? `${q} (${indiaPostOffices[0].Name || ''}, ${indiaPostOffices[0].District || ''}, ${indiaPostOffices[0].State || 'India'})`
+      : q;
+  const aiResults = await fetchGeminiLocationFallback(aiQuery, signal);
+  if (signal?.aborted) return [];
+  if (aiResults.length > 0) {
+    return aiResults;
+  }
+
+  // Step 4: Local/PIN-prefix fallback (guarantees user tap on "Set" never fails)
+  const localMatches = getLocalFallbackMatches(q, indiaPostOffices, pin);
+  if (localMatches.length > 0) {
+    return localMatches;
+  }
+
+  if (options?.resolveOnSubmit) {
+    return [
+      {
+        id: `custom-${Date.now()}`,
+        label: q,
+        shortLabel: q,
+        coordinates: { lat: 22.5726, lng: 88.3639 },
+      },
+    ];
+  }
+
+  return [];
+}
+
+/**
+ * Multi-source reverse geocode for GPS coordinates (Photon Komoot first, then /api/location/reverse)
+ */
+export async function reverseGeocodeMultiSource(
+  lat: number,
+  lng: number
+): Promise<{ label: string; shortLabel: string } | null> {
+  // 1. Direct CORS Photon reverse
+  const { signal, cleanup } = combineSignals(undefined, 4500);
+  try {
+    const res = await fetch(
+      `https://photon.komoot.io/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&lang=en`,
+      { signal }
+    );
+    if (res.ok) {
+      const data = (await res.json()) as { features?: PhotonFeature[] };
+      const first = data.features?.[0];
+      if (first) {
+        const mapped = formatPhotonFeature(first, 0, '');
+        if (mapped) {
+          return { label: mapped.label, shortLabel: mapped.shortLabel };
+        }
+      }
+    }
+  } catch {
+    // Fall through to backend
+  } finally {
+    cleanup();
+  }
+
+  // 2. Backend /api/location/reverse fallback
+  try {
+    const res = await fetch(
+      `/api/location/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
+    );
+    const ct = res.headers.get('content-type') || '';
+    if (res.ok && ct.includes('application/json')) {
+      const data = (await res.json()) as { label?: string; shortLabel?: string };
+      if (data.shortLabel || data.label) {
+        return {
+          label: data.label || data.shortLabel || '',
+          shortLabel: data.shortLabel || data.label || '',
+        };
+      }
+    }
+  } catch {
+    // Return null so caller falls back to nearest preset
+  }
+
+  return null;
+}
+
+function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return Math.round(R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))) * 10) / 10;
+}
+
+/**
+ * Direct browser Photon nearby healthcare fallback (works even in static APK WebViews or offline backend)
+ */
+export async function fetchPhotonNearbyClient(
+  lat: number,
+  lng: number,
+  signal?: AbortSignal
+): Promise<HealthcareProvider[]> {
+  const radiusDeg = 0.35;
+  const bbox = `${(lng - radiusDeg).toFixed(4)},${(lat - radiusDeg).toFixed(4)},${(lng + radiusDeg).toFixed(4)},${(lat + radiusDeg).toFixed(4)}`;
+
+  const queries: Array<{ keyword: string; tag: string; category: ProviderCategory; labelEn: string; labelBn: string }> = [
+    { keyword: 'hospital', tag: 'amenity:hospital', category: 'hospital', labelEn: 'Hospital & Emergency Care', labelBn: 'হাসপাতাল ও জরুরি চিকিৎসা' },
+    { keyword: 'clinic', tag: 'amenity:clinic', category: 'doctor', labelEn: 'Local Doctor & Clinic', labelBn: 'স্থানীয় ডাক্তার ও ক্লিনিক' },
+    { keyword: 'doctor', tag: 'amenity:doctors', category: 'doctor', labelEn: 'Doctor Chamber', labelBn: 'ডাক্তার চেম্বার' },
+    { keyword: 'pharmacy', tag: 'amenity:pharmacy', category: 'pharmacy', labelEn: 'Pharmacy & Medical Store', labelBn: 'ফার্মেসি ও ওষুধের দোকান' },
+  ];
+
+  const batches = await Promise.all(
+    queries.map(async (qItem) => {
+      const { signal: combinedSignal, cleanup } = combineSignals(signal, 5000);
+      try {
+        const url = new URL('https://photon.komoot.io/api/');
+        url.searchParams.set('q', qItem.keyword);
+        url.searchParams.set('osm_tag', qItem.tag);
+        url.searchParams.set('bbox', bbox);
+        url.searchParams.set('lat', lat.toFixed(5));
+        url.searchParams.set('lon', lng.toFixed(5));
+        url.searchParams.set('limit', '8');
+        url.searchParams.set('lang', 'en');
+        const res = await fetch(url.toString(), { signal: combinedSignal });
+        if (!res.ok) return [] as HealthcareProvider[];
+        const data = (await res.json()) as { features?: PhotonFeature[] };
+        const features = Array.isArray(data.features) ? data.features : [];
+        return features
+          .map((f, idx): HealthcareProvider | null => {
+            const coords = f.geometry?.coordinates;
+            if (!Array.isArray(coords) || coords.length < 2) return null;
+            const pLng = Number(coords[0]);
+            const pLat = Number(coords[1]);
+            if (!Number.isFinite(pLat) || !Number.isFinite(pLng)) return null;
+            const p = f.properties || {};
+            const name = (p.name || '').trim();
+            if (name.length < 2) return null;
+            const dist = haversineKm(lat, lng, pLat, pLng);
+            if (dist > 70) return null;
+            const address =
+              [p.street, p.locality || p.district, p.city || p.county, p.state, p.postcode]
+                .filter((s) => s && s.trim())
+                .join(', ') || name;
+            return {
+              id: `cphoton-${qItem.category}-${p.osm_id ?? idx}`,
+              category: qItem.category,
+              reachTier: dist <= 25 ? 'nearby' : 'regional',
+              name: { en: name, bn: name, hi: name },
+              specialty: { en: qItem.labelEn, bn: qItem.labelBn, hi: qItem.labelEn },
+              qualifications: qItem.labelEn,
+              address: { en: address, bn: address, hi: address },
+              coordinates: { lat: pLat, lng: pLng },
+              distanceKm: dist,
+              phone: '',
+              whatsapp: '',
+              visitingHours: [
+                {
+                  days: { en: 'Hours', bn: 'সময়সূচী', hi: 'समय' },
+                  hours: qItem.category === 'hospital' ? '24 Hours' : 'Verify timings on Maps',
+                  is24x7: qItem.category === 'hospital',
+                },
+              ],
+              isOpenNow: true,
+              is24x7: qItem.category === 'hospital',
+              feeMin: 0,
+              feeLabel: { en: 'Fee', bn: 'ফি', hi: 'फीस' },
+              rating: 4.3,
+              reviewCount: 0,
+              verified: false,
+              wheelchairAccessible: false,
+              languagesSpoken: ['Local', 'English'],
+              services: [{ en: qItem.labelEn, bn: qItem.labelBn, hi: qItem.labelEn }],
+              isLiveResult: true,
+              googleMapsUri: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name}, ${address}`)}`,
+              reviews: [],
+            };
+          })
+          .filter((item): item is HealthcareProvider => item !== null);
+      } catch {
+        return [] as HealthcareProvider[];
+      } finally {
+        cleanup();
+      }
+    })
+  );
+
+  const flat = batches.flat().sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
+  return flat;
+}

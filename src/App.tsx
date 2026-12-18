@@ -54,6 +54,7 @@ import {
   type CareReminderSlot,
   type SearchCarePlan,
 } from './lib/careReminders';
+import { reverseGeocodeMultiSource } from './lib/locationSearch';
 
 type ActiveScreen =
   | { type: 'home' }
@@ -381,28 +382,21 @@ export function App() {
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         const { latitude, longitude } = pos.coords;
-        try {
-          const res = await fetch(
-            `/api/location/reverse?lat=${encodeURIComponent(latitude)}&lng=${encodeURIComponent(longitude)}`
-          );
-          if (res.ok) {
-            const data = (await res.json()) as { label?: string; shortLabel?: string };
-            const shortLabel = data.shortLabel || data.label || 'My Current Location';
-            setSelectedDistrict({
-              id: `gps-${latitude.toFixed(3)}-${longitude.toFixed(3)}`,
-              nameEn: shortLabel,
-              nameBn: shortLabel,
-              fullLabel: data.label || shortLabel,
-              lat: latitude,
-              lng: longitude,
-              isCustom: true,
-            });
-            setLocatingGps(false);
-            showToast(`Exact GPS location set to ${shortLabel}`);
-            return;
-          }
-        } catch {
-          // fall back to nearest preset below
+        const resolved = await reverseGeocodeMultiSource(latitude, longitude);
+        if (resolved) {
+          const shortLabel = resolved.shortLabel || resolved.label || 'My Current Location';
+          setSelectedDistrict({
+            id: `gps-${latitude.toFixed(3)}-${longitude.toFixed(3)}`,
+            nameEn: shortLabel,
+            nameBn: shortLabel,
+            fullLabel: resolved.label || shortLabel,
+            lat: latitude,
+            lng: longitude,
+            isCustom: true,
+          });
+          setLocatingGps(false);
+          showToast(`Exact GPS location set to ${shortLabel}`);
+          return;
         }
         const nearest = findClosestDistrict(latitude, longitude);
         setSelectedDistrict(nearest);

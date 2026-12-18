@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { DepartmentSlug, DistrictOption } from '../data/doctorsKhojData';
+import { SPECIALIST_DOCTORS, type DepartmentSlug, type DistrictOption } from '../data/doctorsKhojData';
+import { fetchPhotonNearbyClient } from '../lib/locationSearch';
 import type { HealthcareProvider, ProviderCategory } from '../types/healthcare';
 
 export interface HyperLocalClinicResult {
@@ -54,26 +55,46 @@ export function useHyperLocalDoctors(
         const params = new URLSearchParams({
           lat: String(location.lat),
           lng: String(location.lng),
+          location: location.fullLabel || location.nameEn,
         });
         if (department) {
           params.set('department', department);
         }
 
-        const res = await fetch(`/api/location/nearby-healthcare?${params.toString()}`, {
-          signal: controller.signal,
-        });
-        if (!res.ok) {
-          if (active) setLiveClinics([]);
-          return;
+        let rawProviders: HealthcareProvider[] = [];
+        try {
+          const res = await fetch(`/api/location/nearby-healthcare?${params.toString()}`, {
+            signal: controller.signal,
+          });
+          const ct = res.headers.get('content-type') || '';
+          if (res.ok && ct.includes('application/json')) {
+            const data = (await res.json()) as { providers?: HealthcareProvider[] };
+            if (Array.isArray(data.providers)) {
+              rawProviders = data.providers;
+            }
+          }
+        } catch {
+          // Backend unreachable (e.g. static host / APK WebView) -> direct Photon fallback below
         }
-        const data = (await res.json()) as { providers?: HealthcareProvider[] };
+
+        if (!active) return;
+
+        // Direct CORS Photon fallback when backend returned empty or is unreachable
+        if (rawProviders.length === 0) {
+          rawProviders = await fetchPhotonNearbyClient(
+            location.lat,
+            location.lng,
+            controller.signal
+          );
+        }
+
         if (!active) return;
 
         const allowedCategories: ProviderCategory[] = department
           ? ['doctor', 'hospital']
           : ['doctor', 'hospital', 'diagnostic', 'pharmacy', 'blood_bank'];
 
-        const mapped: HyperLocalClinicResult[] = (data.providers || [])
+        let mapped: HyperLocalClinicResult[] = rawProviders
           .filter((p) => allowedCategories.includes(p.category))
           .slice(0, 24)
           .map((p) => ({
@@ -101,6 +122,27 @@ export function useHyperLocalDoctors(
             is24x7: p.is24x7,
           }));
 
+        // Final offline-safe fallback: sort curated doctors by distance from selected locality
+        if (mapped.length === 0) {
+          mapped = SPECIALIST_DOCTORS.filter((d) => !department || d.departmentId === department)
+            .map((doc) => ({
+              id: `curated-${doc.id}`,
+              name: doc.name,
+              specialtyEn: doc.hospital,
+              specialtyBn: doc.nameBn,
+              address: `${doc.hospital}, ${doc.area}`,
+              distanceKm: calculateDistanceKm(location.lat, location.lng, doc.lat, doc.lng),
+              phone: doc.phone,
+              lat: doc.lat,
+              lng: doc.lng,
+              googleMapsUri: `https://www.google.com/maps/dir/?api=1&destination=${doc.lat},${doc.lng}`,
+              category: 'doctor' as ProviderCategory,
+              is24x7: false,
+            }))
+            .sort((a, b) => a.distanceKm - b.distanceKm)
+            .slice(0, 10);
+        }
+
         setLiveClinics(mapped);
       } catch {
         if (active) setLiveClinics([]);
@@ -115,7 +157,8 @@ export function useHyperLocalDoctors(
       active = false;
       controller.abort();
     };
-  }, [location.lat, location.lng, department]);
+  }, [location.lat, location.lng, location.nameEn, location.fullLabel, department]);
 
   return { liveClinics, loading };
 }
+

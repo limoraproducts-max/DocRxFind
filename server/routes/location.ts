@@ -488,6 +488,296 @@ async function fetchNominatimNearby(
   }
 }
 
+interface PhotonFeature {
+  properties?: {
+    osm_id?: number;
+    osm_key?: string;
+    osm_value?: string;
+    type?: string;
+    name?: string;
+    street?: string;
+    locality?: string;
+    district?: string;
+    city?: string;
+    county?: string;
+    state?: string;
+    country?: string;
+    postcode?: string;
+  };
+  geometry?: {
+    coordinates?: [number, number]; // [lng, lat]
+  };
+}
+
+function formatPhotonSuggestion(feature: PhotonFeature, idx: number, fallbackQuery: string) {
+  const coords = feature.geometry?.coordinates;
+  if (!Array.isArray(coords) || coords.length < 2) return null;
+  const lng = Number(coords[0]);
+  const lat = Number(coords[1]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+  const p = feature.properties || {};
+  const area = p.locality || p.district || p.street || p.name || '';
+  const town = p.city || p.county || '';
+  const state = p.state || '';
+  const country = p.country || '';
+
+  const shortParts = Array.from(
+    new Set([p.name || area, town !== p.name ? town : '', state].filter((s) => s && s.trim()))
+  );
+  const fullParts = Array.from(
+    new Set([p.name, p.street, p.locality, p.district, town, state, p.postcode, country].filter((s) => s && s.trim()))
+  );
+
+  const shortLabel = shortParts.slice(0, 3).join(', ') || fallbackQuery;
+  const label = fullParts.join(', ') || shortLabel;
+
+  return {
+    id: `photon-${p.osm_id ?? idx}-${lat.toFixed(4)}`,
+    label,
+    shortLabel,
+    area: area || undefined,
+    town: town || undefined,
+    state: state || undefined,
+    country: country || undefined,
+    coordinates: { lat, lng },
+  };
+}
+
+async function searchPhotonLocations(query: string, limit = 7) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+  try {
+    const url = new URL('https://photon.komoot.io/api/');
+    url.searchParams.set('q', query);
+    url.searchParams.set('limit', String(limit));
+    url.searchParams.set('lang', 'en');
+    const res = await fetch(url.toString(), { signal: controller.signal });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { features?: PhotonFeature[] };
+    const features = Array.isArray(data.features) ? data.features : [];
+    return features
+      .map((f, idx) => formatPhotonSuggestion(f, idx, query))
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function reversePhotonLocation(lat: number, lng: number): Promise<ReverseLocationResult | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+  try {
+    const url = `https://photon.komoot.io/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&lang=en`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { features?: PhotonFeature[] };
+    const first = data.features?.[0];
+    if (!first) return null;
+    const mapped = formatPhotonSuggestion(first, 0, '');
+    if (!mapped) return null;
+    return {
+      label: mapped.label,
+      shortLabel: mapped.shortLabel,
+      area: mapped.area,
+      town: mapped.town,
+      state: mapped.state,
+      country: mapped.country,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchPhotonNearby(
+  origin: GeoCoordinates,
+  keyword: string,
+  osmTag: string,
+  category: ProviderCategory,
+  radiusDeg: number,
+  forcedDepartment?: DepartmentId
+): Promise<HealthcareProvider[]> {
+  const minLon = origin.lng - radiusDeg;
+  const maxLon = origin.lng + radiusDeg;
+  const minLat = origin.lat - radiusDeg;
+  const maxLat = origin.lat + radiusDeg;
+
+  const url = new URL('https://photon.komoot.io/api/');
+  url.searchParams.set('q', keyword);
+  if (osmTag) {
+    url.searchParams.set('osm_tag', osmTag);
+  }
+  url.searchParams.set('bbox', `${minLon.toFixed(5)},${minLat.toFixed(5)},${maxLon.toFixed(5)},${maxLat.toFixed(5)}`);
+  url.searchParams.set('lat', origin.lat.toFixed(5));
+  url.searchParams.set('lon', origin.lng.toFixed(5));
+  url.searchParams.set('limit', '10');
+  url.searchParams.set('lang', 'en');
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(url.toString(), { signal: controller.signal });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { features?: PhotonFeature[] };
+    const features = Array.isArray(data.features) ? data.features : [];
+    const results: HealthcareProvider[] = [];
+
+    for (const f of features) {
+      const coords = f.geometry?.coordinates;
+      if (!Array.isArray(coords) || coords.length < 2) continue;
+      const lng = Number(coords[0]);
+      const lat = Number(coords[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+      const p = f.properties || {};
+      const rawName = (p.name || '').trim();
+      if (rawName.length < 2) continue;
+
+      const distanceKm = haversineDistanceKm(origin.lat, origin.lng, lat, lng);
+      if (distanceKm > 75) continue;
+
+      const locality = [p.locality || p.district, p.city || p.county, p.state]
+        .filter((s) => s && s.trim())
+        .slice(0, 3)
+        .join(', ');
+      const displayAddress =
+        [p.street, p.locality || p.district, p.city || p.county, p.state, p.postcode, p.country]
+          .filter((s) => s && s.trim())
+          .join(', ') || locality || rawName;
+
+      const is24x7 = category === 'hospital' || category === 'blood_bank';
+      const inferredDept =
+        category === 'doctor'
+          ? forcedDepartment || inferDepartmentFromText(`${rawName} ${displayAddress}`)
+          : undefined;
+
+      const specialtyMap: Record<ProviderCategory, LocalizedText> = {
+        hospital: {
+          en: 'Nearby Hospital & Emergency Care',
+          bn: 'কাছাকাছি হাসপাতাল ও জরুরি চিকিৎসা',
+          hi: 'नजदीकी अस्पताल एवं आपातकालीन सेवा',
+        },
+        doctor:
+          inferredDept && DEPARTMENT_SEARCH_TERMS[inferredDept]
+            ? DEPARTMENT_SEARCH_TERMS[inferredDept].label
+            : {
+                en: 'Local Doctor & Medical Clinic',
+                bn: 'স্থানীয় ডাক্তার ও ক্লিনিক',
+                hi: 'स्थानीय डॉक्टर एवं क्लिनिक',
+              },
+        diagnostic: {
+          en: 'Diagnostic & Pathology Center',
+          bn: 'ডায়াগনস্টিক ও প্যাথলজি সেন্টার',
+          hi: 'डायग्नोस्टिक एवं पैथोलॉजी सेंटर',
+        },
+        pharmacy: {
+          en: 'Pharmacy & Medical Store',
+          bn: 'ফার্মেসি ও ওষুধের দোকান',
+          hi: 'फार्मेसी एवं मेडिकल स्टोर',
+        },
+        blood_bank: {
+          en: 'Nearby Blood Bank & Transfusion Center',
+          bn: 'কাছাকাছি ব্লাড ব্যাংক',
+          hi: 'नजदीकी ब्लड बैंक',
+        },
+      };
+
+      const hospitalType =
+        category === 'hospital' ? inferHospitalOwnership(rawName, displayAddress) : undefined;
+      const hospitalSupportedDepts: DepartmentId[] | undefined =
+        category === 'hospital'
+          ? forcedDepartment
+            ? [forcedDepartment, 'general_medicine']
+            : inferHospitalDepartmentsFromText(`${rawName} ${displayAddress}`)
+          : undefined;
+
+      results.push({
+        id: `photon-${category}-${p.osm_id ?? `${lat.toFixed(4)}-${lng.toFixed(4)}`}`,
+        category,
+        departmentId: inferredDept,
+        supportedDepartments: hospitalSupportedDepts,
+        hospitalType,
+        bedAvailability:
+          category === 'hospital'
+            ? {
+                generalAvailable: 0,
+                generalTotal: 0,
+                icuAvailable: 0,
+                icuTotal: 0,
+                emergencyAvailable: 0,
+                emergencyTotal: 0,
+                status: 'call_to_confirm',
+                lastUpdated: 'Confirm live beds by phone',
+              }
+            : undefined,
+        govtSchemes:
+          hospitalType === 'government'
+            ? ['Free Govt OPD / Swasthya Sathi / Ayushman Bharat']
+            : undefined,
+        reachTier: distanceKm <= 25 ? 'nearby' : distanceKm <= 150 ? 'regional' : 'national_top',
+        cityLabel: locality ? textAll(locality) : undefined,
+        name: textAll(rawName),
+        specialty:
+          category === 'hospital' && hospitalType === 'government'
+            ? {
+                en: 'Government Hospital (Sarkari) · 24/7 Care',
+                bn: 'সরকারি হাসপাতাল · ২৪/৭ চিকিৎসা',
+                hi: 'सरकारी अस्पताल · 24/7 सेवा',
+              }
+            : specialtyMap[category],
+        qualifications:
+          category === 'hospital'
+            ? hospitalType === 'government'
+              ? 'Government / Public Hospital · Call desk for live bed availability'
+              : 'Private Hospital / Nursing Home · Call desk for live bed availability'
+            : category === 'blood_bank'
+            ? 'Call blood desk to confirm live group availability'
+            : category === 'diagnostic'
+            ? 'Pathology & Lab Services'
+            : category === 'pharmacy'
+            ? 'Medicines & Pharmacy Store'
+            : 'Local Clinic / Chamber',
+        facilityName: locality ? textAll(locality) : undefined,
+        address: textAll(displayAddress),
+        coordinates: { lat, lng },
+        distanceKm,
+        phone: '',
+        whatsapp: '',
+        emergencyPhone: undefined,
+        visitingHours: [
+          {
+            days: { en: 'Hours', bn: 'সময়সূচী', hi: 'समय' },
+            hours: is24x7 ? '24 Hours (Call to confirm)' : 'Call clinic to confirm timings',
+            is24x7,
+          },
+        ],
+        isOpenNow: true,
+        is24x7,
+        feeMin: 0,
+        feeLabel: { en: 'Fee / Charges', bn: 'ফি / চার্জ', hi: 'फीस / शुल्क' },
+        rating: 4.3,
+        reviewCount: 0,
+        verified: false,
+        wheelchairAccessible: false,
+        languagesSpoken: ['Local', 'Hindi', 'English'],
+        services: [specialtyMap[category]],
+        isLiveResult: true,
+        googleMapsUri: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${rawName}, ${displayAddress}`)}`,
+        reviews: [],
+      });
+    }
+    return results;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export const locationRouter = Router();
 
 // Reverse geocode coordinates -> human-readable town/village/area name
@@ -525,14 +815,26 @@ locationRouter.get('/location/reverse', async (req, res) => {
         }
       }
     } catch {
-      // Fall through to Nominatim reverse geocode
+      // Fall through to Photon
     }
   }
 
+  // Primary open reverse geocoder: Photon Komoot
+  const photonResult = await reversePhotonLocation(coords.lat, coords.lng);
+  if (photonResult) {
+    setCached(reverseCache, cacheKey, photonResult, 15 * 60 * 1000);
+    res.json({ ...photonResult, coordinates: coords });
+    return;
+  }
+
+  // Secondary fallback: Nominatim reverse
+  const nomController = new AbortController();
+  const nomTimeout = setTimeout(() => nomController.abort(), 5000);
   try {
     const nomUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${coords.lat}&lon=${coords.lng}&zoom=18&addressdetails=1`;
     const nRes = await fetch(nomUrl, {
       headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' },
+      signal: nomController.signal,
     });
     if (nRes.ok) {
       const nData = (await nRes.json()) as NominatimItem;
@@ -546,6 +848,8 @@ locationRouter.get('/location/reverse', async (req, res) => {
     }
   } catch {
     // Fallback to formatted coordinate label
+  } finally {
+    clearTimeout(nomTimeout);
   }
 
   const fallback = `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`;
@@ -610,97 +914,117 @@ locationRouter.get('/location/search', async (req, res) => {
         }
       }
     } catch {
-      // Fall through to Nominatim
+      // Fall through to multi-source Photon + India Post + Nominatim + Gemini
     }
   }
 
-  const queryNominatim = async (indiaOnly: boolean) => {
-    const url = new URL('https://nominatim.openstreetmap.org/search');
-    url.searchParams.set('q', q);
-    url.searchParams.set('format', 'jsonv2');
-    url.searchParams.set('limit', '7');
-    url.searchParams.set('addressdetails', '1');
-    if (indiaOnly) url.searchParams.set('countrycodes', 'in');
+  const queryNominatimSafe = async (searchText: string, indiaOnly: boolean): Promise<NominatimItem[]> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const url = new URL('https://nominatim.openstreetmap.org/search');
+      url.searchParams.set('q', searchText);
+      url.searchParams.set('format', 'jsonv2');
+      url.searchParams.set('limit', '7');
+      url.searchParams.set('addressdetails', '1');
+      if (indiaOnly) url.searchParams.set('countrycodes', 'in');
 
-    const nRes = await fetch(url.toString(), {
-      headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' },
-    });
-    if (!nRes.ok) return [];
-    const data = (await nRes.json()) as NominatimItem[];
-    return Array.isArray(data) ? data : [];
+      const nRes = await fetch(url.toString(), {
+        headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' },
+        signal: controller.signal,
+      });
+      if (!nRes.ok) return [];
+      const data = (await nRes.json()) as NominatimItem[];
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timeout);
+    }
   };
 
-  try {
-    // Support 6-digit Indian PIN codes directly via India Post + Nominatim for village/locality precision
-    const pinMatch = q.match(/\b(\d{6})\b/);
-    let pinHintQueries: Array<{ label: string; shortLabel: string; searchTerm: string; state?: string; district?: string }> = [];
+  // Source 1 & 2 in parallel: Photon Komoot + India Post API (when 6-digit PIN detected)
+  const pinMatch = q.match(/\b(\d{6})\b/);
+  let pinHintQueries: Array<{ label: string; shortLabel: string; searchTerm: string; state?: string; district?: string }> = [];
 
-    if (pinMatch) {
-      const pin = pinMatch[1];
-      try {
-        const pinController = new AbortController();
-        const pinTimeout = setTimeout(() => pinController.abort(), 3500);
-        const pinRes = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
-          signal: pinController.signal,
-        });
-        clearTimeout(pinTimeout);
-        if (pinRes.ok) {
-          const pinJson = (await pinRes.json()) as Array<{
-            Status?: string;
-            PostOffice?: Array<{
-              Name?: string;
-              Block?: string;
-              District?: string;
-              State?: string;
-              Pincode?: string;
-            }>;
-          }>;
-          const offices = pinJson?.[0]?.PostOffice;
-          if (Array.isArray(offices) && offices.length > 0) {
-            pinHintQueries = offices.slice(0, 4).map((po) => {
-              const name = po.Name || po.Block || pin;
-              const district = po.District || '';
-              const state = po.State || 'India';
-              const shortLabel = [name, district, state].filter(Boolean).join(', ');
-              const label = [name, po.Block !== name ? po.Block : '', district, state, 'India', pin]
-                .filter(Boolean)
-                .join(', ');
-              return {
-                label,
-                shortLabel,
-                state,
-                district,
-                searchTerm: [name, district, state, pin].filter(Boolean).join(', '),
-              };
-            });
-          }
-        }
-      } catch {
-        // Continue smoothly with Nominatim search
-      }
-    }
-
-    // Query worldwide Nominatim directly (or India-first when a 6-digit Indian PIN code is detected)
-    let items = isIndianPin ? await queryNominatim(true) : await queryNominatim(false);
-    if (items.length === 0 && pinHintQueries.length > 0) {
-      const primaryUrl = new URL('https://nominatim.openstreetmap.org/search');
-      primaryUrl.searchParams.set('q', pinHintQueries[0].searchTerm);
-      primaryUrl.searchParams.set('format', 'jsonv2');
-      primaryUrl.searchParams.set('limit', '6');
-      primaryUrl.searchParams.set('addressdetails', '1');
-      const fallbackRes = await fetch(primaryUrl.toString(), {
-        headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' },
+  const pinLookupPromise = (async () => {
+    if (!pinMatch) return;
+    const pin = pinMatch[1];
+    const pinController = new AbortController();
+    const pinTimeout = setTimeout(() => pinController.abort(), 4500);
+    try {
+      const pinRes = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
+        signal: pinController.signal,
       });
-      if (fallbackRes.ok) {
-        const data = (await fallbackRes.json()) as NominatimItem[];
-        if (Array.isArray(data)) items = data;
+      if (pinRes.ok) {
+        const pinJson = (await pinRes.json()) as Array<{
+          Status?: string;
+          PostOffice?: Array<{
+            Name?: string;
+            Block?: string;
+            District?: string;
+            State?: string;
+            Pincode?: string;
+          }>;
+        }>;
+        const offices = pinJson?.[0]?.PostOffice;
+        if (Array.isArray(offices) && offices.length > 0) {
+          pinHintQueries = offices.slice(0, 5).map((po) => {
+            const name = po.Name || po.Block || pin;
+            const district = po.District || '';
+            const state = po.State || 'India';
+            const shortLabel = [name, district, state].filter(Boolean).join(', ');
+            const label = [name, po.Block !== name ? po.Block : '', district, state, 'India', pin]
+              .filter(Boolean)
+              .join(', ');
+            return {
+              label,
+              shortLabel,
+              state,
+              district,
+              searchTerm: [name, district, state].filter(Boolean).join(', '),
+            };
+          });
+        }
       }
+    } catch {
+      // Safe no-op: continue with Photon/Nominatim/Gemini
+    } finally {
+      clearTimeout(pinTimeout);
+    }
+  })();
+
+  const [photonPrimary] = await Promise.all([
+    searchPhotonLocations(q, 7),
+    pinLookupPromise,
+  ]);
+
+  let mapped = photonPrimary;
+
+  // If India Post returned villages/post offices for a PIN code and Photon didn't have PIN coords, resolve via Photon using the Post Office/District name
+  if (mapped.length === 0 && pinHintQueries.length > 0) {
+    mapped = await searchPhotonLocations(pinHintQueries[0].searchTerm, 5);
+    if (mapped.length === 0 && pinHintQueries[0].district) {
+      mapped = await searchPhotonLocations(
+        `${pinHintQueries[0].district}, ${pinHintQueries[0].state || 'India'}`,
+        4
+      );
+    }
+  }
+
+  // Source 3: Safe Nominatim fallback if Photon returned empty
+  if (mapped.length === 0) {
+    let items = isIndianPin
+      ? await queryNominatimSafe(q, true)
+      : await queryNominatimSafe(q, false);
+    if (items.length === 0 && pinHintQueries.length > 0) {
+      items = await queryNominatimSafe(pinHintQueries[0].searchTerm, true);
     }
     if (items.length === 0 && isIndianPin) {
-      items = await queryNominatim(false);
+      items = await queryNominatimSafe(q, false);
     }
 
-    let mapped = items
+    mapped = items
       .filter((it) => Number.isFinite(Number(it.lat)) && Number.isFinite(Number(it.lon)))
       .slice(0, 7)
       .map((it, idx) => {
@@ -710,112 +1034,119 @@ locationRouter.get('/location/search', async (req, res) => {
           id: String(it.place_id ?? `nom-${idx}`),
           label: full,
           shortLabel: buildShortLocationLabel(it.address, full.split(',').slice(0, 3).join(',')),
-          ...structured,
+          area: structured.area || undefined,
+          town: structured.town || undefined,
+          state: structured.state || undefined,
+          country: structured.country || undefined,
           coordinates: { lat: Number(it.lat), lng: Number(it.lon) },
         };
       });
+  }
 
-    // Gemini location intelligence fallback for any tiny village, spelling variation, or global landmark
-    if (mapped.length === 0) {
-      const ai = getGeminiLocationClient();
-      if (ai) {
-        try {
-          const interaction = await ai.interactions.create({
-            model: 'gemini-4-hydrogen',
-            store: false,
-            system_instruction:
-              'You are a worldwide geographic resolver. Given any village, town, neighborhood, street, ZIP/PIN code, or landmark globally, return up to 3 most likely real geographic matches with accurate latitude/longitude, local area/town, state, and country.',
-            input: `Resolve geographic location suggestions worldwide for: "${q}"`,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  matches: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        shortLabel: { type: 'string' },
-                        fullLabel: { type: 'string' },
-                        area: { type: 'string' },
-                        town: { type: 'string' },
-                        state: { type: 'string' },
-                        country: { type: 'string' },
-                        lat: { type: 'number' },
-                        lng: { type: 'number' },
-                      },
-                      required: ['shortLabel', 'fullLabel', 'area', 'town', 'state', 'country', 'lat', 'lng'],
+  // Source 4 (Final AI Fallback): Gemini Location Intelligence for any tiny village, spelling variation, or global PIN/ZIP
+  if (mapped.length === 0) {
+    const ai = getGeminiLocationClient();
+    if (ai) {
+      try {
+        const hintSuffix =
+          pinHintQueries.length > 0
+            ? ` (India Post hint: ${pinHintQueries.map((h) => h.shortLabel).join('; ')})`
+            : '';
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          store: false,
+          system_instruction:
+            'You are a worldwide geographic resolver. Given any village, town, neighborhood, street, ZIP/PIN code, or landmark globally, return 1 to 4 most likely real geographic matches with accurate latitude/longitude, local area/town, state, and country.',
+          input: `Resolve geographic location suggestions worldwide for: "${q}"${hintSuffix}`,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                matches: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      shortLabel: { type: 'string' },
+                      fullLabel: { type: 'string' },
+                      area: { type: 'string' },
+                      town: { type: 'string' },
+                      state: { type: 'string' },
+                      country: { type: 'string' },
+                      lat: { type: 'number' },
+                      lng: { type: 'number' },
                     },
+                    required: ['shortLabel', 'fullLabel', 'area', 'town', 'state', 'country', 'lat', 'lng'],
                   },
                 },
-                required: ['matches'],
               },
+              required: ['matches'],
             },
-          });
+          },
+        });
 
-          const parsed = JSON.parse((interaction.output_text ?? '{}').trim()) as {
-            matches?: Array<{
-              shortLabel: string;
-              fullLabel: string;
-              area: string;
-              town: string;
-              state: string;
-              country: string;
-              lat: number;
-              lng: number;
-            }>;
-          };
+        const parsed = JSON.parse((interaction.output_text ?? '{}').trim()) as {
+          matches?: Array<{
+            shortLabel: string;
+            fullLabel: string;
+            area: string;
+            town: string;
+            state: string;
+            country: string;
+            lat: number;
+            lng: number;
+          }>;
+        };
 
-          if (Array.isArray(parsed.matches) && parsed.matches.length > 0) {
-            mapped = parsed.matches
-              .filter((m) => Number.isFinite(m.lat) && Number.isFinite(m.lng))
-              .slice(0, 4)
-              .map((m, i) => ({
-                id: `gem-${i}-${m.lat.toFixed(3)}`,
-                label: m.fullLabel || m.shortLabel,
-                shortLabel: m.shortLabel,
-                area: m.area,
-                town: m.town,
-                state: m.state,
-                country: m.country,
-                coordinates: { lat: m.lat, lng: m.lng },
-              }));
-          }
-        } catch {
-          // Return empty list if AI location lookup cannot resolve
+        if (Array.isArray(parsed.matches) && parsed.matches.length > 0) {
+          mapped = parsed.matches
+            .filter((m) => Number.isFinite(m.lat) && Number.isFinite(m.lng))
+            .slice(0, 4)
+            .map((m, i) => ({
+              id: `gem-${i}-${m.lat.toFixed(3)}`,
+              label: m.fullLabel || m.shortLabel,
+              shortLabel: m.shortLabel,
+              area: m.area,
+              town: m.town,
+              state: m.state,
+              country: m.country,
+              coordinates: { lat: m.lat, lng: m.lng },
+            }));
         }
+      } catch {
+        // Continue cleanly
       }
     }
-
-    // If India Post returned specific villages/localities for a PIN code and we have coordinates, prepend crisp village labels
-    if (pinHintQueries.length > 0 && mapped.length > 0) {
-      const baseCoords = mapped[0].coordinates;
-      const pinEntries = pinHintQueries.slice(0, 3).map((hint, i) => ({
-        id: `pin-${pinMatch![1]}-${i}`,
-        label: hint.label,
-        shortLabel: hint.shortLabel,
-        area: hint.shortLabel.split(',')[0]?.trim(),
-        town: hint.district,
-        state: hint.state,
-        country: 'India',
-        coordinates: baseCoords,
-      }));
-      const merged = [...pinEntries, ...mapped].slice(0, 7);
-      setCached(searchCache, cacheKey, merged, 10 * 60 * 1000);
-      res.json({ results: merged });
-      return;
-    }
-
-    setCached(searchCache, cacheKey, mapped, 10 * 60 * 1000);
-    res.json({ results: mapped });
-  } catch {
-    res.status(502).json({ error: 'Location search is temporarily unavailable. Please try again.' });
   }
+
+  // Merge exact India Post villages/localities at the top when coordinates are available
+  if (pinHintQueries.length > 0 && mapped.length > 0) {
+    const baseCoords = mapped[0].coordinates;
+    const pinEntries = pinHintQueries.slice(0, 4).map((hint, i) => ({
+      id: `pin-${pinMatch![1]}-${i}`,
+      label: hint.label,
+      shortLabel: hint.shortLabel,
+      area: hint.shortLabel.split(',')[0]?.trim(),
+      town: hint.district,
+      state: hint.state,
+      country: 'India',
+      coordinates: baseCoords,
+    }));
+    const merged = [...pinEntries, ...mapped].slice(0, 8);
+    setCached(searchCache, cacheKey, merged, 10 * 60 * 1000);
+    res.json({ results: merged });
+    return;
+  }
+
+  if (mapped.length > 0) {
+    setCached(searchCache, cacheKey, mapped, 10 * 60 * 1000);
+  }
+  res.json({ results: mapped });
 });
 
-// Live nearby healthcare discovery around ANY coordinates (fallback when client Places API is unavailable or quota-limited)
+// Live nearby healthcare discovery around ANY coordinates (Photon + Nominatim + Gemini AI fallback)
 locationRouter.get('/location/nearby-healthcare', async (req, res) => {
   const coords = parseCoords(req.query.lat, req.query.lng);
   if (!coords) {
@@ -823,6 +1154,8 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
     return;
   }
 
+  const locationHint =
+    typeof req.query.location === 'string' ? req.query.location.trim().slice(0, 120) : '';
   const rawDept = typeof req.query.department === 'string' ? req.query.department.trim() : '';
   const normalizedDept =
     rawDept === 'general_physician'
@@ -850,21 +1183,23 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
     return;
   }
 
-  // Search ~28km box around the exact user coordinates
-  const radiusDeg = 0.26;
+  // Search ~28km box around the exact user coordinates using Photon Komoot + Nominatim in parallel
+  const radiusDeg = 0.28;
   const tasks: Array<Promise<HealthcareProvider[]>> = department
     ? targetCategory === 'hospital'
       ? [
+          fetchPhotonNearby(coords, 'hospital', 'amenity:hospital', 'hospital', 0.38, department),
           fetchNominatimNearby(
             coords,
             `${DEPARTMENT_SEARCH_TERMS[department].query} hospital`,
             'hospital',
-            0.35,
+            0.38,
             department
           ),
-          fetchNominatimNearby(coords, 'government hospital', 'hospital', 0.35, department),
         ]
       : [
+          fetchPhotonNearby(coords, 'clinic', 'amenity:clinic', 'doctor', radiusDeg, department),
+          fetchPhotonNearby(coords, 'doctor', 'amenity:doctors', 'doctor', radiusDeg, department),
           fetchNominatimNearby(
             coords,
             DEPARTMENT_SEARCH_TERMS[department].query,
@@ -874,8 +1209,11 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
           ),
         ]
     : [
+        fetchPhotonNearby(coords, 'hospital', 'amenity:hospital', 'hospital', radiusDeg),
+        fetchPhotonNearby(coords, 'clinic', 'amenity:clinic', 'doctor', radiusDeg),
+        fetchPhotonNearby(coords, 'doctor', 'amenity:doctors', 'doctor', radiusDeg),
+        fetchPhotonNearby(coords, 'pharmacy', 'amenity:pharmacy', 'pharmacy', radiusDeg),
         fetchNominatimNearby(coords, 'doctor', 'doctor', radiusDeg),
-        fetchNominatimNearby(coords, 'clinic', 'doctor', radiusDeg),
         fetchNominatimNearby(coords, 'hospital', 'hospital', radiusDeg),
         fetchNominatimNearby(coords, 'diagnostic', 'diagnostic', radiusDeg),
         fetchNominatimNearby(coords, 'pharmacy', 'pharmacy', radiusDeg),
@@ -885,12 +1223,13 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
   const batches = await Promise.all(tasks);
   let combined = batches.flat();
 
-  // If sparse rural area worldwide has very few results in 28km, expand smoothly to ~55km
-  if (!department && combined.length < 3) {
+  // If sparse rural area worldwide has few results in 28km, expand smoothly to ~60km
+  if (combined.length < 4) {
     const wideBatches = await Promise.all([
-      fetchNominatimNearby(coords, 'hospital', 'hospital', 0.55),
-      fetchNominatimNearby(coords, 'pharmacy', 'pharmacy', 0.55),
-      fetchNominatimNearby(coords, 'clinic', 'doctor', 0.55),
+      fetchPhotonNearby(coords, 'hospital', 'amenity:hospital', 'hospital', 0.58, department),
+      fetchPhotonNearby(coords, 'pharmacy', 'amenity:pharmacy', 'pharmacy', 0.58, department),
+      fetchNominatimNearby(coords, 'hospital', 'hospital', 0.58, department),
+      fetchNominatimNearby(coords, 'clinic', 'doctor', 0.58, department),
     ]);
     combined = [...combined, ...wideBatches.flat()];
   }
@@ -905,6 +1244,104 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
     deduped.push(item);
   }
 
+  // Final AI Fallback for sparse rural localities/PINs: ask Gemini for well-known local govt/private hospitals, clinics, labs & pharmacies near those coordinates
+  if (deduped.length < 3) {
+    const ai = getGeminiLocationClient();
+    if (ai) {
+      try {
+        const placeText = locationHint
+          ? `${locationHint} (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`
+          : `coordinates (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`;
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          store: false,
+          system_instruction:
+            'You are a local healthcare directory assistant. Given a town/village/PIN code and coordinates, list 4 to 6 real, well-known nearby healthcare facilities (local Government Rural/Sub-Divisional/Block Hospital, private nursing homes/clinics, diagnostic pathology labs, and pharmacies/medical stores) in or closest to that locality. Never invent fake phone numbers—leave phone empty if unsure.',
+          input: `List real nearby healthcare facilities (hospitals, clinics/doctors, diagnostic labs, pharmacies) near ${placeText}${department ? ` relevant to ${department}` : ''}.`,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                places: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      name: { type: 'string' },
+                      category: { type: 'string', description: 'One of: doctor, hospital, diagnostic, pharmacy' },
+                      specialty: { type: 'string' },
+                      address: { type: 'string' },
+                      lat: { type: 'number' },
+                      lng: { type: 'number' },
+                    },
+                    required: ['name', 'category', 'specialty', 'address', 'lat', 'lng'],
+                  },
+                },
+              },
+              required: ['places'],
+            },
+          },
+        });
+
+        const parsed = JSON.parse((interaction.output_text ?? '{}').trim()) as {
+          places?: Array<{
+            name: string;
+            category: string;
+            specialty: string;
+            address: string;
+            lat: number;
+            lng: number;
+          }>;
+        };
+
+        for (const [idx, p] of (parsed.places || []).slice(0, 6).entries()) {
+          const lat = Number.isFinite(p.lat) ? p.lat : coords.lat;
+          const lng = Number.isFinite(p.lng) ? p.lng : coords.lng;
+          const dist = haversineDistanceKm(coords.lat, coords.lng, lat, lng);
+          const cat: ProviderCategory =
+            p.category === 'hospital' || p.category === 'diagnostic' || p.category === 'pharmacy'
+              ? p.category
+              : 'doctor';
+          const hospitalType = cat === 'hospital' ? inferHospitalOwnership(p.name, p.address) : undefined;
+          deduped.push({
+            id: `ai-place-${idx}-${lat.toFixed(3)}`,
+            category: cat,
+            departmentId: cat === 'doctor' ? department || inferDepartmentFromText(`${p.name} ${p.specialty}`) : undefined,
+            hospitalType,
+            reachTier: dist <= 25 ? 'nearby' : 'regional',
+            cityLabel: locationHint ? textAll(locationHint) : undefined,
+            name: textAll(p.name),
+            specialty: textAll(p.specialty || (cat === 'hospital' ? 'Hospital & Emergency Care' : 'Local Clinic')),
+            qualifications: cat === 'hospital' ? 'Nearby Hospital / Health Center' : 'Local Medical Facility',
+            address: textAll(p.address),
+            coordinates: { lat, lng },
+            distanceKm: dist,
+            phone: '',
+            whatsapp: '',
+            visitingHours: [{ days: { en: 'Hours', bn: 'সময়সূচী', hi: 'समय' }, hours: 'Verify timings on Maps', is24x7: cat === 'hospital' }],
+            isOpenNow: true,
+            is24x7: cat === 'hospital',
+            feeMin: 0,
+            feeLabel: { en: 'Fee / Charges', bn: 'ফি / চার্জ', hi: 'फीस / शुल्क' },
+            rating: 4.3,
+            reviewCount: 0,
+            verified: false,
+            wheelchairAccessible: false,
+            languagesSpoken: ['Local', 'English'],
+            services: [textAll(p.specialty || 'Healthcare')],
+            isLiveResult: true,
+            googleMapsUri: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${p.name}, ${p.address}`)}`,
+            reviews: [],
+          });
+        }
+      } catch {
+        // Safe no-op
+      }
+    }
+  }
+
   deduped.sort((a, b) => (a.distanceKm ?? 9999) - (b.distanceKm ?? 9999));
 
   if (deduped.length > 0) {
@@ -913,3 +1350,4 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
 
   res.json({ providers: deduped, source: 'live-location' });
 });
+

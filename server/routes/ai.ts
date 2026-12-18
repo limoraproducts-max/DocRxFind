@@ -509,4 +509,83 @@ Rules:
   }
 });
 
+// POST /api/ai/resolve-location — Gemini AI Worldwide Location & PIN/ZIP Resolver Fallback
+aiRouter.post('/ai/resolve-location', async (req: Request, res: Response) => {
+  try {
+    const body = req.body as { query?: string };
+    const query = typeof body.query === 'string' ? body.query.trim().slice(0, 160) : '';
+    if (query.length < 2) {
+      res.status(400).json({ error: 'Location query must be at least 2 characters.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      store: false,
+      system_instruction:
+        'You are a precise worldwide geographic resolver. Given any village, town, neighborhood, post office, street, landmark, or postal/PIN/ZIP code globally (especially Indian PIN codes, West Bengal villages/blocks like Shyampur, Islampur, Andul, etc., and international cities/ZIPs), return 1 to 4 most likely real geographic matches with accurate latitude, longitude, area/village name, district/town, state/province, and country.',
+      input: `Resolve exact geographic location(s) for: "${query}"`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            matches: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  shortLabel: { type: 'string' },
+                  fullLabel: { type: 'string' },
+                  area: { type: 'string' },
+                  town: { type: 'string' },
+                  state: { type: 'string' },
+                  country: { type: 'string' },
+                  lat: { type: 'number' },
+                  lng: { type: 'number' },
+                },
+                required: ['shortLabel', 'fullLabel', 'area', 'town', 'state', 'country', 'lat', 'lng'],
+              },
+            },
+          },
+          required: ['matches'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((interaction.output_text ?? '{}').trim()) as {
+      matches?: Array<{
+        shortLabel: string;
+        fullLabel: string;
+        area: string;
+        town: string;
+        state: string;
+        country: string;
+        lat: number;
+        lng: number;
+      }>;
+    };
+
+    const results = (Array.isArray(parsed.matches) ? parsed.matches : [])
+      .filter((m) => Number.isFinite(m.lat) && Number.isFinite(m.lng) && Math.abs(m.lat) <= 90 && Math.abs(m.lng) <= 180)
+      .slice(0, 4)
+      .map((m, idx) => ({
+        id: `ai-loc-${idx}-${m.lat.toFixed(3)}-${m.lng.toFixed(3)}`,
+        label: m.fullLabel || m.shortLabel || query,
+        shortLabel: m.shortLabel || [m.area, m.town, m.state].filter(Boolean).join(', ') || query,
+        area: m.area,
+        town: m.town,
+        state: m.state,
+        country: m.country,
+        coordinates: { lat: m.lat, lng: m.lng },
+      }));
+
+    res.json({ results });
+  } catch (err) {
+    handleAiRouteError(res, err, 'resolve-location');
+  }
+});
 

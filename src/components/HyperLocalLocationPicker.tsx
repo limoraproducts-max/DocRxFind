@@ -14,20 +14,14 @@ import {
   WEST_BENGAL_DISTRICTS,
   type DistrictOption,
 } from '../data/doctorsKhojData';
-
-interface LocationSuggestion {
-  id: string;
-  label: string;
-  shortLabel: string;
-  area?: string;
-  town?: string;
-  state?: string;
-  country?: string;
-  coordinates: { lat: number; lng: number };
-}
+import {
+  searchLocationsMultiSource,
+  type LocationSuggestion,
+} from '../lib/locationSearch';
 
 const GLOBAL_POPULAR_LOCALITIES: DistrictOption[] = [
   { id: 'gl-islampur', nameEn: 'Islampur, Uttar Dinajpur', nameBn: 'ইসলামপুর', fullLabel: 'Islampur, Uttar Dinajpur, West Bengal, India', lat: 26.2651, lng: 88.1897, isCustom: true },
+  { id: 'gl-shyampur', nameEn: 'Shyampur, Howrah', nameBn: 'শ্যামপুর, হাওড়া', fullLabel: 'Shyampur, Howrah, West Bengal, India', lat: 22.3034, lng: 88.0564, isCustom: true },
   { id: 'gl-delhi', nameEn: 'Connaught Place, New Delhi', nameBn: 'নয়াদিল্লি', fullLabel: 'Connaught Place, New Delhi, India', lat: 28.6315, lng: 77.2167, isCustom: true },
   { id: 'gl-mumbai', nameEn: 'Andheri West, Mumbai', nameBn: 'মুম্বাই', fullLabel: 'Andheri West, Mumbai, Maharashtra, India', lat: 19.1197, lng: 72.8464, isCustom: true },
   { id: 'gl-dhaka', nameEn: 'Dhanmondi, Dhaka', nameBn: 'ধানমন্ডি, ঢাকা', fullLabel: 'Dhanmondi, Dhaka, Bangladesh', lat: 23.7461, lng: 90.3742, isCustom: true },
@@ -53,7 +47,7 @@ export function HyperLocalLocationPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [suggestions, setSuggestions] = useState<LocationSuggestion[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -63,12 +57,11 @@ export function HyperLocalLocationPicker({
     }
   }, [open]);
 
-  // Debounced live hyper-local & worldwide autocomplete (villages, towns, streets, PIN/ZIP codes, global cities)
+  // Debounced multi-source hyper-local & worldwide autocomplete (Photon + India Post PIN + Backend + Gemini AI)
   useEffect(() => {
     const trimmed = query.trim();
     if (!open || trimmed.length < 2) {
       setSuggestions([]);
-      setSearchError(null);
       setSearching(false);
       return;
     }
@@ -76,30 +69,22 @@ export function HyperLocalLocationPicker({
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setSearching(true);
-      setSearchError(null);
       try {
-        const res = await fetch(
-          `/api/location/search?q=${encodeURIComponent(trimmed)}`,
-          { signal: controller.signal }
-        );
-        const data = (await res.json()) as {
-          results?: LocationSuggestion[];
-          error?: string;
-        };
-        if (!res.ok) {
-          setSearchError(data.error || 'Could not search location right now.');
-          setSuggestions([]);
-        } else {
-          setSuggestions(Array.isArray(data.results) ? data.results : []);
+        const results = await searchLocationsMultiSource(trimmed, {
+          signal: controller.signal,
+          resolveOnSubmit: false,
+        });
+        if (!controller.signal.aborted) {
+          setSuggestions(results);
         }
-      } catch (err) {
-        if ((err as Error).name !== 'AbortError') {
-          setSearchError('Could not reach location search. Try again or pick below.');
-        }
+      } catch {
+        // Multi-source handler never surfaces transient fetch errors while typing
       } finally {
-        setSearching(false);
+        if (!controller.signal.aborted) {
+          setSearching(false);
+        }
       }
-    }, 320);
+    }, 280);
 
     return () => {
       window.clearTimeout(timer);
@@ -126,29 +111,23 @@ export function HyperLocalLocationPicker({
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
-    if (trimmed.length < 2) return;
+    if (trimmed.length < 2 || submitting) return;
 
     if (suggestions.length > 0) {
       handleApplySuggestion(suggestions[0]);
       return;
     }
 
-    setSearching(true);
-    setSearchError(null);
+    setSubmitting(true);
     try {
-      const res = await fetch(`/api/location/search?q=${encodeURIComponent(trimmed)}`);
-      const data = (await res.json()) as { results?: LocationSuggestion[]; error?: string };
-      if (res.ok && data.results && data.results.length > 0) {
-        handleApplySuggestion(data.results[0]);
-      } else {
-        setSearchError(
-          `No exact map match for "${trimmed}". Try adding district, state, country, or PIN/ZIP code.`
-        );
+      const results = await searchLocationsMultiSource(trimmed, {
+        resolveOnSubmit: true,
+      });
+      if (results.length > 0) {
+        handleApplySuggestion(results[0]);
       }
-    } catch {
-      setSearchError('Unable to look up location right now. Please try again.');
     } finally {
-      setSearching(false);
+      setSubmitting(false);
     }
   };
 
@@ -249,15 +228,17 @@ export function HyperLocalLocationPicker({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Type village, town, street, PIN/ZIP or city (e.g. Islampur, Dhaka, 10001)..."
-                className="w-full min-h-[42px] pl-9 pr-8 rounded-xl bg-[#F5F7F8] border border-[#E2E8F0] focus:border-[#00897B] text-xs font-semibold text-slate-900 focus:outline-none"
+                className="w-full min-h-[42px] pl-9 pr-14 rounded-xl bg-[#F5F7F8] border border-[#E2E8F0] focus:border-[#00897B] text-xs font-semibold text-slate-900 focus:outline-none"
               />
+              {searching ? (
+                <Loader2 className="w-3.5 h-3.5 text-[#00897B] animate-spin absolute right-8 top-1/2 -translate-y-1/2 pointer-events-none" />
+              ) : null}
               {query && (
                 <button
                   type="button"
                   onClick={() => {
                     setQuery('');
                     setSuggestions([]);
-                    setSearchError(null);
                   }}
                   aria-label="Clear location query"
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
@@ -268,18 +249,12 @@ export function HyperLocalLocationPicker({
             </div>
             <button
               type="submit"
-              disabled={searching || query.trim().length < 2}
+              disabled={submitting || query.trim().length < 2}
               className="min-h-[42px] px-3.5 rounded-xl bg-[#00897B] hover:bg-[#00695C] disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer shrink-0"
             >
-              {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Set'}
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Set'}
             </button>
           </form>
-
-          {searchError && (
-            <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
-              {searchError}
-            </p>
-          )}
 
           {/* Live Hyper-Local & Global Autocomplete Suggestions */}
           {suggestions.length > 0 && (
