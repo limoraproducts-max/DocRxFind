@@ -17,6 +17,11 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email == 'ankitamandal2225@gmail.com';
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -133,6 +138,133 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    // --- Validation Blueprint: RewardProfile ---
+    function isValidRewardProfile(data, expectedUid) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'coins',
+          'inrBalance',
+          'totalAdsViewed',
+          'totalWithdrawnInr',
+          'dailyCheckInDate',
+          'dailyCheckInStreak',
+          'lastTaskAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'coins',
+          'inrBalance',
+          'totalAdsViewed',
+          'totalWithdrawnInr',
+          'dailyCheckInDate',
+          'dailyCheckInStreak',
+          'lastTaskAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == expectedUid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        (data.coins is int) && data.coins >= 0 && data.coins <= 10000000 &&
+        (data.inrBalance is int || data.inrBalance is float) && data.inrBalance >= 0 && data.inrBalance <= 100000 &&
+        (data.totalAdsViewed is int) && data.totalAdsViewed >= 0 && data.totalAdsViewed <= 1000000 &&
+        (data.totalWithdrawnInr is int || data.totalWithdrawnInr is float) && data.totalWithdrawnInr >= 0 && data.totalWithdrawnInr <= 1000000 &&
+        data.dailyCheckInDate is string && data.dailyCheckInDate.size() <= 10 &&
+        data.dailyCheckInDate.matches('^([0-9]{4}-[0-9]{2}-[0-9]{2})?$') &&
+        (data.dailyCheckInStreak is int) && data.dailyCheckInStreak >= 0 && data.dailyCheckInStreak <= 10000 &&
+        data.lastTaskAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: Method-Specific Payment Details ---
+    function isValidPaymentDetails(method, details) {
+      return details is map && (
+        (
+          method == 'upi' &&
+          details.keys().hasAll(['upiId']) &&
+          details.keys().hasOnly(['upiId']) &&
+          details.upiId is string && details.upiId.size() >= 5 && details.upiId.size() <= 100 &&
+          details.upiId.matches('^[a-zA-Z0-9._\\-]{2,64}@[a-zA-Z0-9.\\-]{2,32}$')
+        ) || (
+          method == 'paytm' &&
+          details.keys().hasAll(['paytmMobile']) &&
+          details.keys().hasOnly(['paytmMobile']) &&
+          details.paytmMobile is string && details.paytmMobile.size() >= 10 && details.paytmMobile.size() <= 15 &&
+          details.paytmMobile.matches('^[0-9+\\-\\s]{10,15}$')
+        ) || (
+          method == 'bank' &&
+          details.keys().hasAll(['accountHolderName', 'accountNumber', 'ifscCode', 'bankName']) &&
+          details.keys().hasOnly(['accountHolderName', 'accountNumber', 'ifscCode', 'bankName']) &&
+          details.accountHolderName is string && details.accountHolderName.size() >= 2 && details.accountHolderName.size() <= 100 &&
+          details.accountNumber is string && details.accountNumber.size() >= 8 && details.accountNumber.size() <= 24 &&
+          details.accountNumber.matches('^[0-9]{8,24}$') &&
+          details.ifscCode is string && details.ifscCode.size() == 11 &&
+          details.ifscCode.matches('^[A-Z]{4}0[A-Z0-9]{6}$') &&
+          details.bankName is string && details.bankName.size() >= 2 && details.bankName.size() <= 100
+        ) || (
+          method == 'paypal' &&
+          details.keys().hasAll(['paypalEmail']) &&
+          details.keys().hasOnly(['paypalEmail']) &&
+          details.paypalEmail is string && details.paypalEmail.size() >= 5 && details.paypalEmail.size() <= 150 &&
+          details.paypalEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        )
+      );
+    }
+
+    // --- Validation Blueprint: WithdrawalRequest ---
+    function isValidWithdrawalRequest(data) {
+      return data.keys().hasAll([
+          'uid',
+          'userEmail',
+          'userName',
+          'coinsRequested',
+          'amountInr',
+          'method',
+          'paymentSummary',
+          'paymentDetails',
+          'status',
+          'adminNote',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'userEmail',
+          'userName',
+          'coinsRequested',
+          'amountInr',
+          'method',
+          'paymentSummary',
+          'paymentDetails',
+          'status',
+          'adminNote',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 150 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        (data.coinsRequested is int) && data.coinsRequested >= 10000 && data.coinsRequested <= 10000000 &&
+        (data.coinsRequested % 100 == 0) &&
+        (data.amountInr is int) && data.amountInr >= 100 && data.amountInr <= 100000 &&
+        data.amountInr * 100 == data.coinsRequested &&
+        data.method is string && data.method in ['upi', 'paytm', 'bank', 'paypal'] &&
+        data.paymentSummary is string && data.paymentSummary.size() >= 3 && data.paymentSummary.size() <= 300 &&
+        isValidPaymentDetails(data.method, data.paymentDetails) &&
+        data.status is string && data.status in ['Pending', 'Approved', 'Rejected'] &&
+        data.adminNote is string && data.adminNote.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection: Private Patient Profiles (PII Isolated) ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -152,7 +284,6 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Action 1: Update personal / medical / emergency profile fields
           incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName',
             'age',
@@ -165,7 +296,6 @@ service cloud.firestore {
             'emergencyContactPhone',
             'updatedAt'
           ]) ||
-          // Action 2: Update app preferences & saved contacts
           incoming().diff(existing()).affectedKeys().hasOnly([
             'bloodGroup',
             'preferredLanguage',
@@ -189,6 +319,142 @@ service cloud.firestore {
         incoming().createdAt == request.time;
 
       allow update, delete: if false;
+    }
+
+    // --- Collection: Rewards & Loyalty Wallet Profiles ---
+    match /reward_profiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidRewardProfile(incoming(), request.auth.uid) &&
+        incoming().coins == 0 &&
+        incoming().inrBalance == 0 &&
+        incoming().totalAdsViewed == 0 &&
+        incoming().totalWithdrawnInr == 0 &&
+        incoming().dailyCheckInStreak == 0 &&
+        incoming().lastTaskAt == request.time &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidRewardProfile(incoming(), existing().uid) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Owner completes a loyalty task / ad engagement (+10 coins = ₹0.10, 15s cooldown)
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coins',
+              'inrBalance',
+              'totalAdsViewed',
+              'dailyCheckInDate',
+              'dailyCheckInStreak',
+              'lastTaskAt',
+              'updatedAt'
+            ]) &&
+            incoming().coins == existing().coins + 10 &&
+            math.abs(incoming().inrBalance - (incoming().coins / 100.0)) < 0.001 &&
+            incoming().totalAdsViewed == existing().totalAdsViewed + 1 &&
+            (
+              incoming().dailyCheckInStreak == existing().dailyCheckInStreak ||
+              incoming().dailyCheckInStreak == existing().dailyCheckInStreak + 1
+            ) &&
+            (
+              existing().totalAdsViewed == 0 ||
+              request.time >= existing().lastTaskAt + duration.value(15, 's')
+            ) &&
+            incoming().lastTaskAt == request.time
+          ) ||
+          // Action 2: Owner deducts wallet balance atomically during withdrawal request (>= ₹100 / 10,000 coins)
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coins',
+              'inrBalance',
+              'totalWithdrawnInr',
+              'updatedAt'
+            ]) &&
+            incoming().coins >= 0 &&
+            existing().coins - incoming().coins >= 10000 &&
+            math.abs(incoming().inrBalance - (incoming().coins / 100.0)) < 0.001 &&
+            math.abs((incoming().totalWithdrawnInr - existing().totalWithdrawnInr) - ((existing().coins - incoming().coins) / 100.0)) < 0.001
+          ) ||
+          // Action 3: Owner updates display name
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'updatedAt'
+            ])
+          ) ||
+          // Action 4: Verified Admin refunds coins when rejecting a pending withdrawal request
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coins',
+              'inrBalance',
+              'totalWithdrawnInr',
+              'updatedAt'
+            ]) &&
+            incoming().coins >= existing().coins &&
+            incoming().totalWithdrawnInr <= existing().totalWithdrawnInr &&
+            math.abs(incoming().inrBalance - (incoming().coins / 100.0)) < 0.001
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: Manual Withdrawal Payout Requests ---
+    match /withdrawal_requests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        (isSignedIn() && existing().uid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if (isSignedIn() && existing().uid == request.auth.uid) || isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidWithdrawalRequest(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'Pending' &&
+        incoming().adminNote == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins ==
+          get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins - incoming().coinsRequested &&
+        getAfter(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins >= 0;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidWithdrawalRequest(incoming()) &&
+        isAdmin() &&
+        existing().status == 'Pending' &&
+        incoming().uid == existing().uid &&
+        incoming().userEmail == existing().userEmail &&
+        incoming().userName == existing().userName &&
+        incoming().coinsRequested == existing().coinsRequested &&
+        incoming().amountInr == existing().amountInr &&
+        incoming().method == existing().method &&
+        incoming().paymentSummary == existing().paymentSummary &&
+        incoming().paymentDetails == existing().paymentDetails &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().status in ['Approved', 'Rejected'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'adminNote',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
     }
   }
 }

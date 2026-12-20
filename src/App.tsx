@@ -15,6 +15,8 @@ import { FirstAidHubView } from './components/FirstAidHubView';
 import { LabTestGuideView } from './components/LabTestGuideView';
 import { MedicineAtoZView } from './components/MedicineAtoZView';
 import { BloodOxygenHubView } from './components/BloodOxygenHubView';
+import { RewardsLoyaltyView } from './components/rewards/RewardsLoyaltyView';
+import { AdminPayoutView } from './components/rewards/AdminPayoutView';
 import { NotificationSettingsModal } from './components/NotificationSettingsModal';
 import { SosModal } from './components/SosModal';
 import { BottomNavBar, type MainTabId } from './components/BottomNavBar';
@@ -80,7 +82,9 @@ type ActiveScreen =
   | { type: 'first_aid' }
   | { type: 'lab_guide'; initialQuery?: string }
   | { type: 'medicine_az'; initialQuery?: string }
-  | { type: 'blood_oxygen'; initialBloodGroup?: BloodGroup };
+  | { type: 'blood_oxygen'; initialBloodGroup?: BloodGroup }
+  | { type: 'rewards' }
+  | { type: 'admin' };
 
 const STORAGE_KEYS = {
   district: 'dk_v2_district_id',
@@ -117,9 +121,19 @@ function findClosestDistrict(lat: number, lng: number): DistrictOption {
   return closest;
 }
 
+function getScreenFromPathname(): ActiveScreen {
+  const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  if (path === '/admin') return { type: 'admin' };
+  if (path === '/rewards') return { type: 'rewards' };
+  return { type: 'home' };
+}
+
 export function App() {
-  const [showSplash, setShowSplash] = useState(true);
-  const [screen, setScreen] = useState<ActiveScreen>({ type: 'home' });
+  const [screen, setScreen] = useState<ActiveScreen>(() => getScreenFromPathname());
+  const [showSplash, setShowSplash] = useState(() => {
+    const initial = getScreenFromPathname();
+    return initial.type === 'home';
+  });
   const [sosOpen, setSosOpen] = useState(false);
   const [locatingGps, setLocatingGps] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -305,6 +319,28 @@ export function App() {
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [screen]);
+
+  // Keep /rewards and /admin URL paths synchronized with browser back/forward
+  useEffect(() => {
+    const onPopState = () => {
+      setScreen(getScreenFromPathname());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateWithUrl = useCallback((next: ActiveScreen) => {
+    setScreen(next);
+    const desiredPath =
+      next.type === 'admin' ? '/admin' : next.type === 'rewards' ? '/rewards' : '/';
+    if (window.location.pathname !== desiredPath) {
+      try {
+        window.history.pushState({}, '', desiredPath);
+      } catch {
+        // ignore history API errors in sandboxed iframes
+      }
+    }
+  }, []);
 
   const showToast = (msg: string) => setToastMessage(msg);
 
@@ -569,10 +605,10 @@ export function App() {
   }, [screen.type]);
 
   const handleSelectBottomTab = (tab: MainTabId) => {
-    if (tab === 'home') setScreen({ type: 'home' });
-    else if (tab === 'ai_assistant') setScreen({ type: 'ai_assistant' });
-    else if (tab === 'my_bookings') setScreen({ type: 'my_bookings' });
-    else if (tab === 'health_locker') setScreen({ type: 'health_locker' });
+    if (tab === 'home') navigateWithUrl({ type: 'home' });
+    else if (tab === 'ai_assistant') navigateWithUrl({ type: 'ai_assistant' });
+    else if (tab === 'my_bookings') navigateWithUrl({ type: 'my_bookings' });
+    else if (tab === 'health_locker') navigateWithUrl({ type: 'health_locker' });
   };
 
   return (
@@ -632,6 +668,7 @@ export function App() {
             onOpenBloodOxygenHub={(initialBloodGroup) =>
               setScreen({ type: 'blood_oxygen', initialBloodGroup })
             }
+            onOpenRewards={() => navigateWithUrl({ type: 'rewards' })}
             onQuickBookDoctor={handleBookToken}
           />
         )}
@@ -785,6 +822,21 @@ export function App() {
             selectedDistrict={selectedDistrict}
             initialBloodGroup={screen.initialBloodGroup}
             onBack={() => setScreen({ type: 'home' })}
+          />
+        )}
+
+        {screen.type === 'rewards' && (
+          <RewardsLoyaltyView
+            onBack={() => navigateWithUrl({ type: 'home' })}
+            onOpenAdmin={() => navigateWithUrl({ type: 'admin' })}
+            onShowToast={showToast}
+          />
+        )}
+
+        {screen.type === 'admin' && (
+          <AdminPayoutView
+            onBackToRewards={() => navigateWithUrl({ type: 'rewards' })}
+            onShowToast={showToast}
           />
         )}
       </main>

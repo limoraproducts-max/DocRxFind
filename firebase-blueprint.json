@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private patient account and medical profile created during Sign Up in Doctors Khoj.",
+      "description": "Private patient account and medical profile created during Sign Up in DocRxFind.",
       "type": "object",
       "properties": {
         "uid": {
@@ -161,6 +161,172 @@
         "status",
         "createdAt"
       ]
+    },
+    "RewardProfile": {
+      "title": "RewardProfile",
+      "description": "Private Rewards & Loyalty wallet profile tracking coins (100 coins = ₹1.00), equivalent INR balance, completed tasks/ad views, daily check-in streak, and cooldown timestamps.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the wallet owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified account email address.",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name for the loyalty hub.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "coins": {
+          "type": "number",
+          "description": "Current wallet coin balance (100 Coins = ₹1.00)."
+        },
+        "inrBalance": {
+          "type": "number",
+          "description": "Equivalent INR balance (coins / 100)."
+        },
+        "totalAdsViewed": {
+          "type": "number",
+          "description": "Total completed loyalty mini-tasks / ad views."
+        },
+        "totalWithdrawnInr": {
+          "type": "number",
+          "description": "Cumulative INR requested for withdrawal."
+        },
+        "dailyCheckInDate": {
+          "type": "string",
+          "description": "Last daily check-in date in YYYY-MM-DD format.",
+          "minLength": 0,
+          "maxLength": 10,
+          "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"
+        },
+        "dailyCheckInStreak": {
+          "type": "number",
+          "description": "Consecutive daily check-in count."
+        },
+        "lastTaskAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last completed task for 15-second cooldown enforcement."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the rewards wallet was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the rewards wallet was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "coins",
+        "inrBalance",
+        "totalAdsViewed",
+        "totalWithdrawnInr",
+        "dailyCheckInDate",
+        "dailyCheckInStreak",
+        "lastTaskAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "Manual payout request submitted once a user reaches the ₹100 (10,000 Coins) threshold. Admin reviews and marks Approved/Paid or Rejected (with coin refund).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the requester.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "description": "Requester account email.",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "userName": {
+          "type": "string",
+          "description": "Requester display name.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "coinsRequested": {
+          "type": "number",
+          "description": "Coins deducted from wallet (minimum 10,000 coins = ₹100, integer multiple of 100)."
+        },
+        "amountInr": {
+          "type": "number",
+          "description": "Equivalent INR payout requested (minimum ₹100)."
+        },
+        "method": {
+          "type": "string",
+          "description": "Selected manual payout method.",
+          "enum": ["upi", "paytm", "bank", "paypal"]
+        },
+        "paymentSummary": {
+          "type": "string",
+          "description": "One-line formatted summary for quick admin copy.",
+          "minLength": 3,
+          "maxLength": 300
+        },
+        "paymentDetails": {
+          "type": "object",
+          "description": "Method-specific payout details map (upiId, paytmMobile, bank fields, or paypalEmail)."
+        },
+        "status": {
+          "type": "string",
+          "description": "Manual payout status.",
+          "enum": ["Pending", "Approved", "Rejected"]
+        },
+        "adminNote": {
+          "type": "string",
+          "description": "Optional note from admin when approving or rejecting.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "userEmail",
+        "userName",
+        "coinsRequested",
+        "amountInr",
+        "method",
+        "paymentSummary",
+        "paymentDetails",
+        "status",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -175,6 +341,18 @@
         "$ref": "#/entities/ContactMessage"
       },
       "description": "Contact Us support inquiries submitted by authenticated users, readable only by their own author."
+    },
+    "/reward_profiles/{userId}": {
+      "schema": {
+        "$ref": "#/entities/RewardProfile"
+      },
+      "description": "Private Rewards & Loyalty wallet profiles isolated to owner (and verified admin for payout review/refund)."
+    },
+    "/withdrawal_requests/{requestId}": {
+      "schema": {
+        "$ref": "#/entities/WithdrawalRequest"
+      },
+      "description": "Manual payout queue created atomically with wallet deduction; readable by owner and verified admin, updatable only by verified admin."
     }
   }
 }

@@ -11,9 +11,11 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  Coins,
   Droplets,
   FileScan,
   FlaskConical,
+  Gift,
   HeartPulse,
   Loader2,
   Lock,
@@ -133,6 +135,7 @@ interface HomeViewProps {
   onOpenLabGuide: (initialQuery?: string) => void;
   onOpenMedicineAtoZ: (initialQuery?: string) => void;
   onOpenBloodOxygenHub: (bloodGroup?: BloodGroup) => void;
+  onOpenRewards?: () => void;
   onQuickBookDoctor: (doctor: SpecialistDoctor) => void;
 }
 
@@ -167,6 +170,7 @@ export function HomeView({
   onOpenLabGuide,
   onOpenMedicineAtoZ,
   onOpenBloodOxygenHub,
+  onOpenRewards,
   onQuickBookDoctor,
 }: HomeViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -338,6 +342,18 @@ export function HomeView({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenRewards && (
+                <button
+                  type="button"
+                  onClick={onOpenRewards}
+                  aria-label="Rewards and Loyalty Hub"
+                  title="Rewards & Loyalty Hub (রিওয়ার্ডস ও কয়েন)"
+                  className="relative min-h-[42px] min-w-[42px] rounded-full bg-amber-400/25 hover:bg-amber-400/35 text-amber-200 flex items-center justify-center transition-colors cursor-pointer shrink-0 ring-1 ring-amber-300/40"
+                >
+                  <Gift className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onOpenNotificationSettings}
@@ -646,6 +662,32 @@ export function HomeView({
                 <X className="w-4 h-4" />
               </button>
             </div>
+          </section>
+        )}
+
+        {/* DAILY LOYALTY & REWARDS HUB ENTRY CARD */}
+        {onOpenRewards && (
+          <section className="rounded-2xl bg-gradient-to-r from-[#00695C] via-[#00897B] to-emerald-600 text-white p-4 shadow-[0_6px_20px_rgba(0,137,123,0.2)] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-11 h-11 rounded-2xl bg-amber-400/20 ring-1 ring-amber-300/40 text-amber-300 flex items-center justify-center shrink-0">
+                <Coins className="w-5 h-5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-extrabold leading-tight truncate">
+                  Daily Loyalty &amp; Mini-Task Hub
+                </p>
+                <p className="text-[11px] font-semibold text-teal-100 truncate">
+                  প্রতিদিন চেক-ইন, স্পিন ও স্ক্র্যাচ করে কয়েন জমান (₹১০০ মিনিমাম উইথড্র)
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenRewards}
+              className="min-h-[38px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0 transition-transform active:scale-95"
+            >
+              Open Wallet
+            </button>
           </section>
         )}
 
