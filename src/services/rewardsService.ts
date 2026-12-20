@@ -158,6 +158,12 @@ export function formatAuthError(error: unknown): string {
       return 'Google sign-in popup was closed before completing.';
     case 'auth/popup-blocked':
       return 'Popup was blocked by your browser. Allow popups or use Email sign-in.';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Domain not authorized in Firebase (${host}). Firebase Console → Authentication → Settings → Authorized domains-এ গিয়ে "${host}" যোগ করুন।`;
+    }
+    case 'auth/network-request-failed':
+      return 'Network error while contacting Firebase. Check your internet connection and try again.';
     case 'auth/operation-not-allowed':
       return 'Email/Password Sign-In is not enabled yet in Firebase Console. Use Google Sign-In or enable Email/Password in Firebase Authentication.';
     case 'auth/too-many-requests':

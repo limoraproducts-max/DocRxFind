@@ -30,6 +30,14 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidHttpsOrEmpty(url) {
+      return url is string && url.size() <= 500 && (url == '' || url.matches('^https://.+'));
+    }
+
+    function isMoney(val) {
+      return (val is int || val is float) && val >= 0 && val <= 10000000;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -38,153 +46,7 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isValidBloodGroup(bg) {
-      return bg is string && bg in ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
-    }
-
-    function isValidLanguage(lang) {
-      return lang is string && lang in ['en', 'bn', 'hi'];
-    }
-
-    function isValidSavedIds(list) {
-      return list is list &&
-        list.size() <= 50 &&
-        (list.size() == 0 || (list[0] is string && list[0].size() >= 1 && list[0].size() <= 64));
-    }
-
-    // --- Validation Blueprint: UserProfile ---
-    function isValidUserProfile(data) {
-      return data.keys().hasAll([
-          'uid',
-          'fullName',
-          'age',
-          'mobileNumber',
-          'address',
-          'hasHealthIssue',
-          'healthIssueDetails',
-          'bloodGroup',
-          'preferredLanguage',
-          'largeTextMode',
-          'savedProviderIds',
-          'emergencyContactName',
-          'emergencyContactPhone',
-          'createdAt',
-          'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'uid',
-          'fullName',
-          'age',
-          'mobileNumber',
-          'address',
-          'hasHealthIssue',
-          'healthIssueDetails',
-          'bloodGroup',
-          'preferredLanguage',
-          'largeTextMode',
-          'savedProviderIds',
-          'emergencyContactName',
-          'emergencyContactPhone',
-          'createdAt',
-          'updatedAt'
-        ]) &&
-        isValidId(data.uid) &&
-        data.uid == request.auth.uid &&
-        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
-        (data.age is int || data.age is float) && data.age >= 1 && data.age <= 120 &&
-        data.mobileNumber is string && data.mobileNumber.size() >= 7 && data.mobileNumber.size() <= 20 &&
-        data.mobileNumber.matches('^[0-9+\\-\\s()]{7,20}$') &&
-        data.address is string && data.address.size() >= 3 && data.address.size() <= 300 &&
-        data.hasHealthIssue is bool &&
-        data.healthIssueDetails is string && data.healthIssueDetails.size() <= 500 &&
-        isValidBloodGroup(data.bloodGroup) &&
-        isValidLanguage(data.preferredLanguage) &&
-        data.largeTextMode is bool &&
-        isValidSavedIds(data.savedProviderIds) &&
-        data.emergencyContactName is string && data.emergencyContactName.size() <= 100 &&
-        data.emergencyContactPhone is string && data.emergencyContactPhone.size() <= 20 &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    // --- Validation Blueprint: ContactMessage ---
-    function isValidContactMessage(data) {
-      return data.keys().hasAll([
-          'uid',
-          'senderName',
-          'mobileNumber',
-          'subject',
-          'message',
-          'status',
-          'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'uid',
-          'senderName',
-          'mobileNumber',
-          'subject',
-          'message',
-          'status',
-          'createdAt'
-        ]) &&
-        isValidId(data.uid) &&
-        data.uid == request.auth.uid &&
-        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 100 &&
-        data.mobileNumber is string && data.mobileNumber.size() >= 7 && data.mobileNumber.size() <= 20 &&
-        data.mobileNumber.matches('^[0-9+\\-\\s()]{7,20}$') &&
-        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 120 &&
-        data.message is string && data.message.size() >= 5 && data.message.size() <= 1500 &&
-        data.status == 'submitted' &&
-        data.createdAt is timestamp;
-    }
-
-    // --- Validation Blueprint: RewardProfile ---
-    function isValidRewardProfile(data, expectedUid) {
-      return data.keys().hasAll([
-          'uid',
-          'email',
-          'displayName',
-          'coins',
-          'inrBalance',
-          'totalAdsViewed',
-          'totalWithdrawnInr',
-          'dailyCheckInDate',
-          'dailyCheckInStreak',
-          'lastTaskAt',
-          'createdAt',
-          'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'uid',
-          'email',
-          'displayName',
-          'coins',
-          'inrBalance',
-          'totalAdsViewed',
-          'totalWithdrawnInr',
-          'dailyCheckInDate',
-          'dailyCheckInStreak',
-          'lastTaskAt',
-          'createdAt',
-          'updatedAt'
-        ]) &&
-        isValidId(data.uid) &&
-        data.uid == expectedUid &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
-        (data.coins is int) && data.coins >= 0 && data.coins <= 10000000 &&
-        (data.inrBalance is int || data.inrBalance is float) && data.inrBalance >= 0 && data.inrBalance <= 100000 &&
-        (data.totalAdsViewed is int) && data.totalAdsViewed >= 0 && data.totalAdsViewed <= 1000000 &&
-        (data.totalWithdrawnInr is int || data.totalWithdrawnInr is float) && data.totalWithdrawnInr >= 0 && data.totalWithdrawnInr <= 1000000 &&
-        data.dailyCheckInDate is string && data.dailyCheckInDate.size() <= 10 &&
-        data.dailyCheckInDate.matches('^([0-9]{4}-[0-9]{2}-[0-9]{2})?$') &&
-        (data.dailyCheckInStreak is int) && data.dailyCheckInStreak >= 0 && data.dailyCheckInStreak <= 10000 &&
-        data.lastTaskAt is timestamp &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    // --- Validation Blueprint: Method-Specific Payment Details ---
+    // --- Method-Specific Payment Details Validator ---
     function isValidPaymentDetails(method, details) {
       return details is map && (
         (
@@ -219,200 +81,308 @@ service cloud.firestore {
       );
     }
 
-    // --- Validation Blueprint: WithdrawalRequest ---
-    function isValidWithdrawalRequest(data) {
+    // --- Validation Blueprints ---
+    function isValidRevenueSettings(data) {
+      return data.keys().hasAll(['adminCommission', 'userShare', 'minWithdrawalInr', 'currencySymbol', 'updatedAt']) &&
+        data.keys().hasOnly(['adminCommission', 'userShare', 'minWithdrawalInr', 'currencySymbol', 'updatedAt']) &&
+        (data.adminCommission is int || data.adminCommission is float) &&
+        data.adminCommission >= 0 && data.adminCommission <= 0.95 &&
+        (data.userShare is int || data.userShare is float) &&
+        data.userShare >= 0.05 && data.userShare <= 1 &&
+        math.abs((data.adminCommission + data.userShare) - 1.0) < 0.001 &&
+        isMoney(data.minWithdrawalInr) && data.minWithdrawalInr >= 1 && data.minWithdrawalInr <= 10000 &&
+        data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 5 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOfferwall(data) {
+      return data.keys().hasAll(['name', 'tagline', 'badge', 'avgRewardLabel', 'iframeUrlTemplate', 'enabled', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'tagline', 'badge', 'avgRewardLabel', 'iframeUrlTemplate', 'enabled', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+        data.tagline is string && data.tagline.size() >= 2 && data.tagline.size() <= 140 &&
+        data.badge is string && data.badge.size() <= 40 &&
+        data.avgRewardLabel is string && data.avgRewardLabel.size() >= 1 && data.avgRewardLabel.size() <= 60 &&
+        isValidHttpsOrEmpty(data.iframeUrlTemplate) &&
+        data.enabled is bool &&
+        (data.sortOrder is int) && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCpaTask(data) {
       return data.keys().hasAll([
-          'uid',
-          'userEmail',
-          'userName',
-          'coinsRequested',
-          'amountInr',
-          'method',
-          'paymentSummary',
-          'paymentDetails',
-          'status',
-          'adminNote',
-          'createdAt',
-          'updatedAt'
+          'title', 'category', 'iconKey', 'stepOne', 'stepTwo',
+          'trackingUrlTemplate', 'network', 'estimatedTime',
+          'userRewardInr', 'featured', 'active', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid',
-          'userEmail',
-          'userName',
-          'coinsRequested',
-          'amountInr',
-          'method',
-          'paymentSummary',
-          'paymentDetails',
-          'status',
-          'adminNote',
-          'createdAt',
-          'updatedAt'
+          'title', 'category', 'iconKey', 'stepOne', 'stepTwo',
+          'trackingUrlTemplate', 'network', 'estimatedTime',
+          'userRewardInr', 'featured', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.category in ['app_installs', 'videos', 'surveys', 'signups'] &&
+        data.iconKey in ['smartphone', 'play', 'clipboard', 'userplus', 'gift', 'zap', 'globe', 'star'] &&
+        data.stepOne is string && data.stepOne.size() >= 4 && data.stepOne.size() <= 180 &&
+        data.stepTwo is string && data.stepTwo.size() >= 4 && data.stepTwo.size() <= 180 &&
+        isValidHttpsOrEmpty(data.trackingUrlTemplate) &&
+        data.network is string && data.network.size() >= 2 && data.network.size() <= 60 &&
+        data.estimatedTime is string && data.estimatedTime.size() >= 1 && data.estimatedTime.size() <= 40 &&
+        isMoney(data.userRewardInr) && data.userRewardInr > 0 && data.userRewardInr <= 100000 &&
+        data.featured is bool &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminTaskMargin(data, expectedTaskId) {
+      return data.keys().hasAll([
+          'taskId', 'title', 'advertiserPayoutInr', 'adminCommission',
+          'adminProfitInr', 'userShare', 'userRewardInr', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'taskId', 'title', 'advertiserPayoutInr', 'adminCommission',
+          'adminProfitInr', 'userShare', 'userRewardInr', 'updatedAt'
+        ]) &&
+        data.taskId == expectedTaskId &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        isMoney(data.advertiserPayoutInr) && data.advertiserPayoutInr > 0 &&
+        (data.adminCommission is int || data.adminCommission is float) &&
+        (data.userShare is int || data.userShare is float) &&
+        math.abs((data.adminCommission + data.userShare) - 1.0) < 0.001 &&
+        isMoney(data.adminProfitInr) &&
+        isMoney(data.userRewardInr) &&
+        math.abs((data.adminProfitInr + data.userRewardInr) - data.advertiserPayoutInr) < 0.05 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCpaWallet(data, expectedUid) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'balanceInr', 'totalEarnedInr',
+          'totalWithdrawnInr', 'pendingWithdrawalInr', 'completedTasks',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'balanceInr', 'totalEarnedInr',
+          'totalWithdrawnInr', 'pendingWithdrawalInr', 'completedTasks',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) && data.uid == expectedUid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        isMoney(data.balanceInr) &&
+        isMoney(data.totalEarnedInr) &&
+        isMoney(data.totalWithdrawnInr) &&
+        isMoney(data.pendingWithdrawalInr) &&
+        (data.completedTasks is int) && data.completedTasks >= 0 && data.completedTasks <= 1000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCpaConversion(data, expectedTxId) {
+      return data.keys().hasAll([
+          'txId', 'uid', 'offerName', 'network', 'category',
+          'grossPayoutInr', 'adminCommission', 'adminProfitInr',
+          'userShare', 'userEarnedInr', 'source', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'txId', 'uid', 'offerName', 'network', 'category',
+          'grossPayoutInr', 'adminCommission', 'adminProfitInr',
+          'userShare', 'userEarnedInr', 'source', 'status', 'createdAt'
+        ]) &&
+        data.txId == expectedTxId &&
+        isValidId(data.uid) &&
+        data.offerName is string && data.offerName.size() >= 1 && data.offerName.size() <= 140 &&
+        data.network is string && data.network.size() >= 1 && data.network.size() <= 60 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        isMoney(data.grossPayoutInr) && data.grossPayoutInr > 0 &&
+        (data.adminCommission is int || data.adminCommission is float) &&
+        (data.userShare is int || data.userShare is float) &&
+        isMoney(data.adminProfitInr) &&
+        isMoney(data.userEarnedInr) &&
+        math.abs((data.adminProfitInr + data.userEarnedInr) - data.grossPayoutInr) < 0.05 &&
+        data.source in ['postback', 'simulator', 'manual'] &&
+        data.status == 'credited' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserEarning(data, expectedTxId) {
+      return data.keys().hasAll([
+          'txId', 'uid', 'offerName', 'network', 'category',
+          'userEarnedInr', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'txId', 'uid', 'offerName', 'network', 'category',
+          'userEarnedInr', 'status', 'createdAt'
+        ]) &&
+        data.txId == expectedTxId &&
+        isValidId(data.uid) &&
+        data.offerName is string && data.offerName.size() >= 1 && data.offerName.size() <= 140 &&
+        data.network is string && data.network.size() >= 1 && data.network.size() <= 60 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        isMoney(data.userEarnedInr) && data.userEarnedInr > 0 &&
+        data.status == 'credited' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCpaWithdrawal(data) {
+      return data.keys().hasAll([
+          'uid', 'userEmail', 'userName', 'amountInr', 'method',
+          'paymentSummary', 'paymentDetails', 'status', 'adminNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'userEmail', 'userName', 'amountInr', 'method',
+          'paymentSummary', 'paymentDetails', 'status', 'adminNote',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 150 &&
         data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
-        (data.coinsRequested is int) && data.coinsRequested >= 10000 && data.coinsRequested <= 10000000 &&
-        (data.coinsRequested % 100 == 0) &&
-        (data.amountInr is int) && data.amountInr >= 100 && data.amountInr <= 100000 &&
-        data.amountInr * 100 == data.coinsRequested &&
-        data.method is string && data.method in ['upi', 'paytm', 'bank', 'paypal'] &&
+        isMoney(data.amountInr) && data.amountInr >= 100 && data.amountInr <= 100000 &&
+        data.method in ['upi', 'paytm', 'bank', 'paypal'] &&
         data.paymentSummary is string && data.paymentSummary.size() >= 3 && data.paymentSummary.size() <= 300 &&
         isValidPaymentDetails(data.method, data.paymentDetails) &&
-        data.status is string && data.status in ['Pending', 'Approved', 'Rejected'] &&
+        data.status in ['pending', 'paid', 'rejected'] &&
         data.adminNote is string && data.adminNote.size() <= 300 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
-    // --- Collection: Private Patient Profiles (PII Isolated) ---
-    match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
+    // --- Collection: Global Revenue Split Settings ---
+    match /settings/revenue {
+      allow get: if true;
       allow list: if false;
+      allow create, update: if isAdmin() &&
+        isValidRevenueSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
 
-      allow create: if isVerifiedUser() &&
-        isOwner(userId) &&
-        isValidId(userId) &&
-        isValidUserProfile(incoming()) &&
+    // --- Collection: Live CPA Offerwalls (Public Read, Admin Write) ---
+    match /offerwalls/{offerwallId} {
+      allow get, list: if true;
+      allow create: if isAdmin() &&
+        isValidId(offerwallId) &&
+        isValidOfferwall(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-
-      allow update: if isVerifiedUser() &&
-        isOwner(userId) &&
-        isValidId(userId) &&
-        isValidUserProfile(incoming()) &&
-        incoming().uid == existing().uid &&
+      allow update: if isAdmin() &&
+        isValidId(offerwallId) &&
+        isValidOfferwall(incoming()) &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName',
-            'age',
-            'mobileNumber',
-            'address',
-            'hasHealthIssue',
-            'healthIssueDetails',
-            'bloodGroup',
-            'emergencyContactName',
-            'emergencyContactPhone',
-            'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'bloodGroup',
-            'preferredLanguage',
-            'largeTextMode',
-            'savedProviderIds',
-            'updatedAt'
-          ])
-        );
-
-      allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(offerwallId);
     }
 
-    // --- Collection: Contact Us Support Inquiries ---
-    match /contactMessages/{messageId} {
-      allow get: if isSignedIn() && isValidId(messageId) && existing().uid == request.auth.uid;
-      allow list: if isSignedIn() && existing().uid == request.auth.uid;
-
-      allow create: if isVerifiedUser() &&
-        isValidId(messageId) &&
-        isValidContactMessage(incoming()) &&
-        incoming().createdAt == request.time;
-
-      allow update, delete: if false;
+    // --- Collection: Public CPA Micro-Tasks (ONLY 40% User Reward Exposed) ---
+    match /cpa_tasks/{taskId} {
+      allow get, list: if true;
+      allow create: if isAdmin() &&
+        isValidId(taskId) &&
+        isValidCpaTask(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(taskId) &&
+        isValidCpaTask(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(taskId);
     }
 
-    // --- Collection: Rewards & Loyalty Wallet Profiles ---
-    match /reward_profiles/{userId} {
+    // --- Collection: Admin-Only Gross Payout & 60% Profit Margin Breakdown ---
+    match /admin_task_margins/{taskId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        isValidId(taskId) &&
+        isValidAdminTaskMargin(incoming(), taskId) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(taskId);
+    }
+
+    // --- Collection: Automated CPA User Wallets (INR) ---
+    match /cpa_wallets/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
       allow create: if isVerifiedUser() &&
         isOwner(userId) &&
         isValidId(userId) &&
-        isValidRewardProfile(incoming(), request.auth.uid) &&
-        incoming().coins == 0 &&
-        incoming().inrBalance == 0 &&
-        incoming().totalAdsViewed == 0 &&
+        isValidCpaWallet(incoming(), request.auth.uid) &&
+        incoming().balanceInr == 0 &&
+        incoming().totalEarnedInr == 0 &&
         incoming().totalWithdrawnInr == 0 &&
-        incoming().dailyCheckInStreak == 0 &&
-        incoming().lastTaskAt == request.time &&
+        incoming().pendingWithdrawalInr == 0 &&
+        incoming().completedTasks == 0 &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
       allow update: if isVerifiedUser() &&
         isValidId(userId) &&
-        isValidRewardProfile(incoming(), existing().uid) &&
+        isValidCpaWallet(incoming(), existing().uid) &&
         incoming().uid == existing().uid &&
         incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Action 1: Owner completes a loyalty task / ad engagement (+10 coins = ₹0.10, 15s cooldown)
+          // Owner Action 1: Atomic withdrawal deduction (>= ₹100)
           (
             isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'coins',
-              'inrBalance',
-              'totalAdsViewed',
-              'dailyCheckInDate',
-              'dailyCheckInStreak',
-              'lastTaskAt',
-              'updatedAt'
-            ]) &&
-            incoming().coins == existing().coins + 10 &&
-            math.abs(incoming().inrBalance - (incoming().coins / 100.0)) < 0.001 &&
-            incoming().totalAdsViewed == existing().totalAdsViewed + 1 &&
-            (
-              incoming().dailyCheckInStreak == existing().dailyCheckInStreak ||
-              incoming().dailyCheckInStreak == existing().dailyCheckInStreak + 1
-            ) &&
-            (
-              existing().totalAdsViewed == 0 ||
-              request.time >= existing().lastTaskAt + duration.value(15, 's')
-            ) &&
-            incoming().lastTaskAt == request.time
+            incoming().diff(existing()).affectedKeys().hasOnly(['balanceInr', 'pendingWithdrawalInr', 'updatedAt']) &&
+            incoming().balanceInr >= 0 &&
+            existing().balanceInr - incoming().balanceInr >= 100 &&
+            math.abs((incoming().pendingWithdrawalInr - existing().pendingWithdrawalInr) - (existing().balanceInr - incoming().balanceInr)) < 0.01
           ) ||
-          // Action 2: Owner deducts wallet balance atomically during withdrawal request (>= ₹100 / 10,000 coins)
+          // Owner Action 2: Update display name
           (
             isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'coins',
-              'inrBalance',
-              'totalWithdrawnInr',
-              'updatedAt'
-            ]) &&
-            incoming().coins >= 0 &&
-            existing().coins - incoming().coins >= 10000 &&
-            math.abs(incoming().inrBalance - (incoming().coins / 100.0)) < 0.001 &&
-            math.abs((incoming().totalWithdrawnInr - existing().totalWithdrawnInr) - ((existing().coins - incoming().coins) / 100.0)) < 0.001
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
           ) ||
-          // Action 3: Owner updates display name
-          (
-            isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName',
-              'updatedAt'
-            ])
-          ) ||
-          // Action 4: Verified Admin refunds coins when rejecting a pending withdrawal request
+          // Admin Action 1: Automated postback/offerwall credit (40% user share)
           (
             isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'coins',
-              'inrBalance',
-              'totalWithdrawnInr',
-              'updatedAt'
-            ]) &&
-            incoming().coins >= existing().coins &&
-            incoming().totalWithdrawnInr <= existing().totalWithdrawnInr &&
-            math.abs(incoming().inrBalance - (incoming().coins / 100.0)) < 0.001
+            incoming().diff(existing()).affectedKeys().hasOnly(['balanceInr', 'totalEarnedInr', 'completedTasks', 'updatedAt']) &&
+            incoming().balanceInr > existing().balanceInr &&
+            incoming().totalEarnedInr > existing().totalEarnedInr &&
+            incoming().completedTasks == existing().completedTasks + 1
+          ) ||
+          // Admin Action 2: Mark withdrawal paid or rejected (refund)
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['balanceInr', 'pendingWithdrawalInr', 'totalWithdrawnInr', 'updatedAt']) &&
+            incoming().pendingWithdrawalInr <= existing().pendingWithdrawalInr
           )
         );
 
       allow delete: if false;
     }
 
-    // --- Collection: Manual Withdrawal Payout Requests ---
-    match /withdrawal_requests/{requestId} {
+    // --- Collection: Admin-Only Conversion Profit Ledger (100% Gross / 60% Admin / 40% User) ---
+    match /cpa_conversions/{txId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(txId) &&
+        isValidCpaConversion(incoming(), txId) &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // --- Collection: User-Facing Earning Feed (Only 40% User Share Exposed) ---
+    match /user_earnings/{txId} {
+      allow get: if isValidId(txId) && (
+        (isSignedIn() && existing().uid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if (isSignedIn() && existing().uid == request.auth.uid) || isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(txId) &&
+        isValidUserEarning(incoming(), txId) &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // --- Collection: CPA Withdrawal Requests (Min ₹100) ---
+    match /cpa_withdrawals/{requestId} {
       allow get: if isValidId(requestId) && (
         (isSignedIn() && existing().uid == request.auth.uid) ||
         isAdmin()
@@ -421,38 +391,35 @@ service cloud.firestore {
 
       allow create: if isVerifiedUser() &&
         isValidId(requestId) &&
-        isValidWithdrawalRequest(incoming()) &&
+        isValidCpaWithdrawal(incoming()) &&
         incoming().uid == request.auth.uid &&
-        incoming().status == 'Pending' &&
+        incoming().status == 'pending' &&
         incoming().adminNote == '' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)) &&
-        getAfter(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins ==
-          get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins - incoming().coinsRequested &&
-        getAfter(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins >= 0;
+        exists(/databases/$(database)/documents/cpa_wallets/$(request.auth.uid)) &&
+        math.abs(
+          (get(/databases/$(database)/documents/cpa_wallets/$(request.auth.uid)).data.balanceInr -
+           getAfter(/databases/$(database)/documents/cpa_wallets/$(request.auth.uid)).data.balanceInr) -
+          incoming().amountInr
+        ) < 0.01 &&
+        getAfter(/databases/$(database)/documents/cpa_wallets/$(request.auth.uid)).data.balanceInr >= 0;
 
-      allow update: if isVerifiedUser() &&
+      allow update: if isAdmin() &&
         isValidId(requestId) &&
-        isValidWithdrawalRequest(incoming()) &&
-        isAdmin() &&
-        existing().status == 'Pending' &&
+        isValidCpaWithdrawal(incoming()) &&
+        existing().status == 'pending' &&
+        incoming().status in ['paid', 'rejected'] &&
         incoming().uid == existing().uid &&
         incoming().userEmail == existing().userEmail &&
         incoming().userName == existing().userName &&
-        incoming().coinsRequested == existing().coinsRequested &&
         incoming().amountInr == existing().amountInr &&
         incoming().method == existing().method &&
         incoming().paymentSummary == existing().paymentSummary &&
         incoming().paymentDetails == existing().paymentDetails &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().status in ['Approved', 'Rejected'] &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'status',
-          'adminNote',
-          'updatedAt'
-        ]);
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
 
       allow delete: if false;
     }

@@ -7,6 +7,7 @@ import { aiRouter } from './server/routes/ai.ts';
 import { authRouter } from './server/routes/auth.ts';
 import { healthcareRouter } from './server/routes/healthcare.ts';
 import { locationRouter } from './server/routes/location.ts';
+import { postbackRouter } from './server/routes/postback.ts';
 import { queueRouter } from './server/routes/queue.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -23,6 +24,7 @@ async function startServer() {
   app.use('/api', queueRouter);
   app.use('/api', authRouter);
   app.use('/api', locationRouter);
+  app.use('/api', postbackRouter);
   app.use('/api', healthcareRouter);
 
   if (process.env.NODE_ENV !== 'production') {
