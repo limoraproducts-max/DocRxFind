@@ -3,14 +3,10 @@ import type { User } from 'firebase/auth';
 import {
   AlertCircle,
   Banknote,
-  Building2,
   CheckCircle2,
   Clock,
-  Globe2,
   Loader2,
   Lock,
-  Smartphone,
-  Wallet,
   XCircle,
 } from 'lucide-react';
 import {
@@ -20,6 +16,7 @@ import {
   formatInr,
 } from '../../config/rewardsConfig';
 import { RewardProfile, submitWithdrawalRequest } from '../../services/rewardsService';
+import { PaymentMethodLogo } from './PaymentMethodLogo';
 
 interface WithdrawalSectionProps {
   sectionId?: string;
@@ -29,13 +26,6 @@ interface WithdrawalSectionProps {
   vpnBlocked: boolean;
   onSuccess: (amountInr: number) => void;
 }
-
-const METHOD_ICONS: Record<WithdrawalMethod, typeof Wallet> = {
-  upi: Smartphone,
-  paytm: Wallet,
-  bank: Building2,
-  paypal: Globe2,
-};
 
 export function WithdrawalSection({
   sectionId = 'rewards-withdraw-section',
@@ -47,8 +37,10 @@ export function WithdrawalSection({
 }: WithdrawalSectionProps) {
   const maxInr = Math.floor(profile.coins / REWARDS_CONFIG.COINS_PER_INR);
   const referralCount = profile.referralCount || 0;
+  const isFirstWithdrawal = (profile.totalWithdrawnInr || 0) <= 0;
   const hasMinBalance = profile.coins >= REWARDS_CONFIG.MIN_WITHDRAWAL_COINS;
-  const hasMinReferral = referralCount >= REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL;
+  const hasMinReferral =
+    !isFirstWithdrawal || referralCount >= REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL;
   const canWithdraw = hasMinBalance && hasMinReferral && !vpnBlocked;
 
   const [method, setMethod] = useState<WithdrawalMethod>('upi');
@@ -89,7 +81,7 @@ export function WithdrawalSection({
     }
     if (!hasMinReferral) {
       setError(
-        `Withdrawal criteria not met: refer at least ${REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL} friend first.`
+        `Your 1st withdrawal requires at least ${REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL} verified referral. Future withdrawals stay unlocked permanently.`
       );
       return;
     }
@@ -198,7 +190,9 @@ export function WithdrawalSection({
                 <XCircle className="w-3.5 h-3.5 shrink-0" />
               )}
               <span>
-                Min {REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL} Referral ({referralCount}/{REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL})
+                {!isFirstWithdrawal
+                  ? 'Referral: Unlocked Forever ✓'
+                  : `1st Withdrawal: ${REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL} Ref (${referralCount}/${REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL})`}
               </span>
             </div>
             <div
@@ -240,7 +234,6 @@ export function WithdrawalSection({
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {WITHDRAWAL_METHODS.map((m) => {
-              const Icon = METHOD_ICONS[m.id];
               const active = method === m.id;
               return (
                 <button
@@ -250,7 +243,7 @@ export function WithdrawalSection({
                     setMethod(m.id);
                     setError(null);
                   }}
-                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col items-start gap-1.5 ${
                     active
                       ? 'bg-[#00897B] border-[#00897B] text-white shadow-sm'
                       : darkMode
@@ -258,11 +251,13 @@ export function WithdrawalSection({
                       : 'bg-[#F5F7F8] border-[#E2E8F0] text-slate-800 hover:border-[#00897B]'
                   }`}
                 >
-                  <Icon className="w-4 h-4 mb-1" />
-                  <p className="text-[11px] font-extrabold leading-tight">{m.label}</p>
-                  <p className={`text-[10px] truncate mt-0.5 ${active ? 'text-teal-100' : subText}`}>
-                    {m.labelBn}
-                  </p>
+                  <PaymentMethodLogo method={m.id} />
+                  <div className="min-w-0 w-full">
+                    <p className="text-[11px] font-extrabold leading-tight truncate">{m.label}</p>
+                    <p className={`text-[10px] truncate mt-0.5 ${active ? 'text-teal-100' : subText}`}>
+                      {m.labelBn}
+                    </p>
+                  </div>
                 </button>
               );
             })}
@@ -426,7 +421,7 @@ export function WithdrawalSection({
             {vpnBlocked
               ? 'Turn Off VPN to Withdraw'
               : !hasMinReferral
-              ? 'Refer at Least 1 Friend to Unlock Withdrawal'
+              ? 'Refer 1 Friend to Unlock 1st Withdrawal'
               : !hasMinBalance
               ? `Earn ${remainingCoins.toLocaleString()} More Coins (₹${(
                   remainingCoins / REWARDS_CONFIG.COINS_PER_INR

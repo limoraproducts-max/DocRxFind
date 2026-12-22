@@ -47,6 +47,7 @@ import {
 } from '../../services/rewardsService';
 import { checkVpnStatus, type VpnCheckResult } from '../../services/vpnDetector';
 import { MiniTaskHub } from './MiniTaskHub';
+import { PaymentMethodLogo } from './PaymentMethodLogo';
 import { ReferralCard } from './ReferralCard';
 import { RewardsAuthCard } from './RewardsAuthCard';
 import { WithdrawalModal } from './WithdrawalModal';
@@ -326,8 +327,10 @@ export function RewardsLoyaltyView({
   };
 
   const referralCount = profile?.referralCount ?? 0;
+  const isFirstWithdrawal = (profile?.totalWithdrawnInr ?? 0) <= 0;
   const hasMinBalance = (profile?.coins ?? 0) >= REWARDS_CONFIG.MIN_WITHDRAWAL_COINS;
-  const hasMinReferral = referralCount >= REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL;
+  const hasMinReferral =
+    !isFirstWithdrawal || referralCount >= REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL;
   const canWithdraw = hasMinBalance && hasMinReferral && !vpnBlocked;
   const progressPct = Math.min(
     100,
@@ -530,7 +533,7 @@ export function RewardsLoyaltyView({
                   {canWithdraw
                     ? '🎉 All withdrawal criteria met! Scroll below to request payout.'
                     : !hasMinReferral
-                    ? 'Refer at least 1 friend + reach ₹100 (10,000 Coins) to unlock withdrawal.'
+                    ? '1st withdrawal only: refer 1 friend + reach ₹100 (10,000 Coins). Future withdrawals stay unlocked.'
                     : `${remainingCoins.toLocaleString()} more Coins (₹${(remainingCoins / 100).toFixed(2)}) needed to unlock withdrawal.`}
                 </p>
               </div>
@@ -544,7 +547,9 @@ export function RewardsLoyaltyView({
                   <span>•</span>
                   <span className="inline-flex items-center gap-1">
                     <Users className="w-3.5 h-3.5 text-emerald-300" />
-                    {referralCount}/{REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL} ref
+                    {!isFirstWithdrawal
+                      ? 'Ref unlocked ✓'
+                      : `${referralCount}/${REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL} ref (1st)`}
                   </span>
                   <span>•</span>
                   <span>Withdrawn: {formatInr(profile.totalWithdrawnInr)}</span>
@@ -624,7 +629,7 @@ export function RewardsLoyaltyView({
                   <Banknote className={`w-8 h-8 mx-auto ${subText}`} />
                   <p className="text-xs font-bold">No withdrawal requests yet</p>
                   <p className={`text-[11px] ${subText}`}>
-                    Reach ₹100 (10,000 Coins) &amp; refer at least 1 friend to request your first manual payout.
+                    Reach ₹100 (10,000 Coins) &amp; refer 1 friend (one-time for your 1st payout only).
                   </p>
                 </div>
               ) : (
@@ -655,7 +660,9 @@ export function RewardsLoyaltyView({
                             </p>
                           </td>
                           <td className="px-4 py-3 min-w-[160px]">
-                            <p className="font-bold uppercase text-[11px]">{req.method}</p>
+                            <div className="flex items-center gap-1.5 mb-0.5">
+                              <PaymentMethodLogo method={req.method} compact />
+                            </div>
                             <p className={`text-[10px] truncate max-w-[180px] ${subText}`}>
                               {req.paymentSummary}
                             </p>

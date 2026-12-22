@@ -595,7 +595,7 @@ service cloud.firestore {
             ) &&
             incoming().lastTaskAt == request.time
           ) ||
-          // Action 3: Owner Withdrawal Deduction (requires >= ₹100 AND >= 1 verified referral)
+          // Action 3: Owner Withdrawal Deduction (requires >= ₹100; >= 1 referral ONLY on 1st withdrawal)
           (
             isOwner(userId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -604,8 +604,10 @@ service cloud.firestore {
               'totalWithdrawnInr',
               'updatedAt'
             ]) &&
-            ('referralCount' in existing()) &&
-            existing().referralCount >= 1 &&
+            (
+              existing().totalWithdrawnInr > 0 ||
+              (('referralCount' in existing()) && existing().referralCount >= 1)
+            ) &&
             incoming().coins >= 0 &&
             existing().coins - incoming().coins >= 10000 &&
             math.abs(incoming().inrBalance - (incoming().coins / 100.0)) < 0.001 &&
@@ -670,8 +672,13 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)) &&
-        ('referralCount' in get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data) &&
-        get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.referralCount >= 1 &&
+        (
+          get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.totalWithdrawnInr > 0 ||
+          (
+            ('referralCount' in get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data) &&
+            get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.referralCount >= 1
+          )
+        ) &&
         getAfter(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins ==
           get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins - incoming().coinsRequested &&
         getAfter(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins >= 0;

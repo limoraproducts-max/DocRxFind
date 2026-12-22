@@ -9,16 +9,22 @@ import {
   Clock,
   Copy,
   Download,
+  Edit3,
   Loader2,
   LogOut,
   Plus,
   Power,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   TrendingUp,
   XCircle,
 } from 'lucide-react';
+import {
+  PARTNER_OFFERS_CATALOG,
+  type PartnerOfferEntry,
+} from '../../config/partnerOffersCatalog';
 import {
   REWARDS_CONFIG,
   WithdrawalStatus,
@@ -36,7 +42,9 @@ import {
   adminDeleteOffer,
   adminProcessOfferSubmission,
   adminProcessWithdrawal,
+  adminSeedStarterOffers,
   adminToggleOfferActive,
+  adminUpdateOfferTrackingUrl,
   formatPaymentDetailsForCopy,
   rewardsSignOut,
   subscribeAllOffersAdmin,
@@ -93,6 +101,10 @@ export function AdminPayoutView({ onBackToRewards, onShowToast }: AdminPayoutVie
   const [offerPayoutInr, setOfferPayoutInr] = useState('100');
   const [offerUrl, setOfferUrl] = useState('');
   const [creatingOffer, setCreatingOffer] = useState(false);
+  const [seedingOffers, setSeedingOffers] = useState(false);
+  const [editingUrlOfferId, setEditingUrlOfferId] = useState<string | null>(null);
+  const [editingUrlValue, setEditingUrlValue] = useState('');
+  const [savingUrl, setSavingUrl] = useState(false);
 
   const previewSplit = calculateRevenueSplit(Number(offerPayoutInr) || 0);
 
@@ -239,6 +251,54 @@ export function AdminPayoutView({ onBackToRewards, onShowToast }: AdminPayoutVie
       onShowToast(err instanceof Error ? err.message : 'Failed to create offer.');
     } finally {
       setCreatingOffer(false);
+    }
+  };
+
+  const handlePrefillTemplate = (entry: PartnerOfferEntry) => {
+    setOfferTitle(entry.title);
+    setOfferDesc(entry.description);
+    setOfferSteps(entry.steps);
+    setOfferCategory(entry.category);
+    setOfferPayoutInr(String(entry.estimatedAdvertiserPayoutInr));
+    setOfferUrl(entry.officialUrl);
+    onShowToast(`Loaded ${entry.networkName} template! Replace Tracking URL with your personal affiliate link.`);
+  };
+
+  const handleSeedStarterOffers = async () => {
+    if (!authUser) return;
+    setSeedingOffers(true);
+    try {
+      const added = await adminSeedStarterOffers(
+        authUser,
+        PARTNER_OFFERS_CATALOG,
+        offers.map((o) => o.title)
+      );
+      if (added === 0) {
+        onShowToast('All starter partner offers are already published.');
+      } else {
+        onShowToast(
+          `Added ${added} real starter offers (60/40 split)! Edit each Tracking URL with your publisher link to receive 60% payouts.`
+        );
+      }
+    } catch (err) {
+      onShowToast(err instanceof Error ? err.message : 'Could not load starter offers.');
+    } finally {
+      setSeedingOffers(false);
+    }
+  };
+
+  const handleSaveOfferUrl = async (offerId: string) => {
+    if (!authUser) return;
+    setSavingUrl(true);
+    try {
+      await adminUpdateOfferTrackingUrl(authUser, offerId, editingUrlValue);
+      setEditingUrlOfferId(null);
+      setEditingUrlValue('');
+      onShowToast('Tracking URL updated!');
+    } catch (err) {
+      onShowToast(err instanceof Error ? err.message : 'Could not update URL.');
+    } finally {
+      setSavingUrl(false);
     }
   };
 
@@ -587,6 +647,46 @@ export function AdminPayoutView({ onBackToRewards, onShowToast }: AdminPayoutVie
 
             {mainTab === 'offers' && (
               <div className="space-y-4">
+                <div className="rounded-3xl bg-gradient-to-br from-slate-900 to-teal-950 border border-teal-500/30 p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <h2 className="text-sm font-extrabold flex items-center gap-1.5 text-teal-200">
+                        <Sparkles className="w-4 h-4 text-amber-400" />
+                        <span>1-Click Real Partner Starter Catalog (60% Admin / 40% User)</span>
+                      </h2>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        Loads {PARTNER_OFFERS_CATALOG.length} verified India-friendly networks (Cuelinks, vCommission, Adsplay, ayeT-Studios, Torox, TimeWall, BitLabs, CPX Research). Replace each link with your own <code className="text-teal-300">subid={'{uid}'}</code> tracking URL to collect 60% commissions.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={seedingOffers}
+                      onClick={() => void handleSeedStarterOffers()}
+                      className="min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      {seedingOffers ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Download className="w-4 h-4" />
+                      )}
+                      <span>Load Starter Offers</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {PARTNER_OFFERS_CATALOG.map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => handlePrefillTemplate(entry)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200 cursor-pointer"
+                      >
+                        + {entry.networkName}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <form
                   onSubmit={(e) => void handleCreateOffer(e)}
                   className="rounded-3xl bg-slate-900 border border-slate-800 p-4 space-y-3"
@@ -703,55 +803,98 @@ export function AdminPayoutView({ onBackToRewards, onShowToast }: AdminPayoutVie
                       No offers published yet. Add your first real Install &amp; Earn or Mini Task campaign above.
                     </div>
                   ) : (
-                    offers.map((o) => (
-                      <div
-                        key={o.id}
-                        className="rounded-2xl bg-slate-900 border border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-extrabold">{o.title}</span>
-                            <span className="px-2 py-0.5 rounded-md bg-slate-800 text-[10px] font-bold uppercase text-teal-300">
-                              {o.category === 'install' ? 'Install App' : 'Mini Task'}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                                o.active
-                                  ? 'bg-emerald-500/15 text-emerald-400'
-                                  : 'bg-slate-800 text-slate-400'
-                              }`}
-                            >
-                              {o.active ? 'Active' : 'Paused'}
-                            </span>
+                    offers.map((o) => {
+                      const isEditingUrl = editingUrlOfferId === o.id;
+                      return (
+                        <div
+                          key={o.id}
+                          className="rounded-2xl bg-slate-900 border border-slate-800 p-4 space-y-2.5"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-extrabold">{o.title}</span>
+                                <span className="px-2 py-0.5 rounded-md bg-slate-800 text-[10px] font-bold uppercase text-teal-300">
+                                  {o.category === 'install' ? 'Install App' : 'Mini Task'}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                    o.active
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-slate-800 text-slate-400'
+                                  }`}
+                                >
+                                  {o.active ? 'Active' : 'Paused'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] font-mono text-slate-300">
+                                Payout {formatInr(o.advertiserPayoutInr)} → Admin 60%:{' '}
+                                <span className="text-teal-300">{formatInr(o.adminProfitInr)}</span> · User 40%:{' '}
+                                <span className="text-amber-300">{formatInr(o.userRewardInr)}</span>
+                              </p>
+                              <p className="text-[10px] font-mono text-slate-500 truncate max-w-md">
+                                Link: {o.trackingUrl}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isEditingUrl) {
+                                    setEditingUrlOfferId(null);
+                                  } else {
+                                    setEditingUrlOfferId(o.id);
+                                    setEditingUrlValue(o.trackingUrl);
+                                  }
+                                }}
+                                className="min-h-[36px] px-3 rounded-xl bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/30 text-teal-200 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>{isEditingUrl ? 'Cancel' : 'Edit Link'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void adminToggleOfferActive(authUser, o.id, !o.active)
+                                }
+                                className="min-h-[36px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Power className="w-3.5 h-3.5" />
+                                <span>{o.active ? 'Pause' : 'Activate'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void adminDeleteOffer(authUser, o.id)}
+                                aria-label="Delete offer"
+                                className="min-h-[36px] px-2.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
-                          <p className="text-[11px] font-mono text-slate-300">
-                            Payout {formatInr(o.advertiserPayoutInr)} → Admin 60%:{' '}
-                            <span className="text-teal-300">{formatInr(o.adminProfitInr)}</span> · User 40%:{' '}
-                            <span className="text-amber-300">{formatInr(o.userRewardInr)}</span>
-                          </p>
+
+                          {isEditingUrl && (
+                            <div className="flex items-center gap-2 pt-1">
+                              <input
+                                type="url"
+                                value={editingUrlValue}
+                                onChange={(e) => setEditingUrlValue(e.target.value)}
+                                placeholder="https://your-affiliate-link.com/?subid={uid}"
+                                className="flex-1 min-h-[38px] px-3 rounded-xl bg-slate-950 border border-teal-500/40 text-xs text-white font-mono outline-none"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingUrl}
+                                onClick={() => void handleSaveOfferUrl(o.id)}
+                                className="min-h-[38px] px-4 rounded-xl bg-[#00897B] hover:bg-[#00695C] disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer shrink-0"
+                              >
+                                {savingUrl ? 'Saving...' : 'Save URL'}
+                              </button>
+                            </div>
+                          )}
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void adminToggleOfferActive(authUser, o.id, !o.active)
-                            }
-                            className="min-h-[36px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Power className="w-3.5 h-3.5" />
-                            <span>{o.active ? 'Pause' : 'Activate'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void adminDeleteOffer(authUser, o.id)}
-                            aria-label="Delete offer"
-                            className="min-h-[36px] px-2.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>

@@ -38,7 +38,8 @@ export function ReferralCard({
 
   const referralCount = profile.referralCount || 0;
   const required = REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL;
-  const unlocked = referralCount >= required;
+  const alreadyUnlockedByWithdrawal = (profile.totalWithdrawnInr || 0) > 0;
+  const unlocked = alreadyUnlockedByWithdrawal || referralCount >= required;
 
   const origin =
     typeof window !== 'undefined' ? window.location.origin : 'https://docrxfind.app';
@@ -102,7 +103,7 @@ export function ReferralCard({
               Refer &amp; Unlock Payouts / রেফার করুন
             </h3>
             <p className={`text-[11px] font-semibold ${subText}`}>
-              টাকা তোলার জন্য কমপক্ষে ১ জন বন্ধুকে রেফার করা বাধ্যতামূলক
+              শুধু ১ম বার টাকা তোলার জন্য ১ জনকে রেফার করতে হবে (তারপর স্থায়ীভাবে আনলকড)
             </p>
           </div>
         </div>
@@ -115,7 +116,9 @@ export function ReferralCard({
         >
           {unlocked && <CheckCircle2 className="w-3 h-3" />}
           <span>
-            {referralCount} / {required} Referred
+            {alreadyUnlockedByWithdrawal
+              ? 'Unlocked Forever'
+              : `${referralCount} / ${required} (1st Only)`}
           </span>
         </span>
       </div>

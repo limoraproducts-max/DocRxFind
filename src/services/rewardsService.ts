@@ -35,6 +35,7 @@ import {
   isAdminEmail,
   isValidHttpsUrl,
 } from '../config/rewardsConfig';
+import type { PartnerOfferEntry } from '../config/partnerOffersCatalog';
 import {
   OperationType,
   auth,
@@ -582,9 +583,13 @@ export async function submitWithdrawalRequest(
       }
       const profile = profileSnap.data() as RewardProfile;
 
-      if ((profile.referralCount || 0) < REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL) {
+      const isFirstWithdrawal = (profile.totalWithdrawnInr || 0) <= 0;
+      if (
+        isFirstWithdrawal &&
+        (profile.referralCount || 0) < REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL
+      ) {
         throw new Error(
-          `You must refer at least ${REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL} friend before requesting a withdrawal.`
+          `Your 1st withdrawal requires at least ${REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL} verified referral. Future withdrawals stay unlocked permanently.`
         );
       }
       if (profile.coins < REWARDS_CONFIG.MIN_WITHDRAWAL_COINS) {
@@ -630,6 +635,7 @@ export async function submitWithdrawalRequest(
       (err.message.includes('Minimum withdrawal') ||
         err.message.includes('Insufficient wallet') ||
         err.message.includes('You must refer at least') ||
+        err.message.includes('Your 1st withdrawal requires') ||
         err.message.includes('You need at least') ||
         err.message.includes('Wallet profile not found'))
     ) {
@@ -980,6 +986,71 @@ export async function adminDeleteOffer(adminUser: User, offerId: string): Promis
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `offer_tasks/${offerId}`);
   }
+}
+
+export async function adminUpdateOfferTrackingUrl(
+  adminUser: User,
+  offerId: string,
+  newTrackingUrl: string
+): Promise<void> {
+  if (!adminUser.emailVerified || !isAdminEmail(adminUser.email)) {
+    throw new Error('Admin privileges required.');
+  }
+  const cleanUrl = newTrackingUrl.trim();
+  if (!isValidHttpsUrl(cleanUrl) || cleanUrl.length > 500) {
+    throw new Error('Tracking URL must be a valid https:// link (max 500 chars).');
+  }
+  try {
+    await updateDoc(doc(db, 'offer_tasks', offerId), {
+      trackingUrl: cleanUrl,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `offer_tasks/${offerId}`);
+  }
+}
+
+export async function adminSeedStarterOffers(
+  adminUser: User,
+  entries: PartnerOfferEntry[],
+  existingTitles: string[]
+): Promise<number> {
+  if (!adminUser.emailVerified || !isAdminEmail(adminUser.email)) {
+    throw new Error('Admin privileges required.');
+  }
+  const normalizedExisting = new Set(existingTitles.map((t) => t.trim().toLowerCase()));
+  let added = 0;
+
+  for (const entry of entries) {
+    if (normalizedExisting.has(entry.title.trim().toLowerCase())) {
+      continue;
+    }
+    const split = calculateRevenueSplit(entry.estimatedAdvertiserPayoutInr);
+    if (split.advertiserPayoutInr < 1 || !isValidHttpsUrl(entry.officialUrl)) {
+      continue;
+    }
+    const ref = doc(collection(db, 'offer_tasks'));
+    try {
+      await setDoc(ref, {
+        title: entry.title.slice(0, 120),
+        description: entry.description.slice(0, 500),
+        steps: entry.steps.slice(0, 500),
+        category: entry.category,
+        advertiserPayoutInr: split.advertiserPayoutInr,
+        userRewardInr: split.userRewardInr,
+        adminProfitInr: split.adminProfitInr,
+        trackingUrl: entry.officialUrl.slice(0, 500),
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      added++;
+      normalizedExisting.add(entry.title.trim().toLowerCase());
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'offer_tasks');
+    }
+  }
+  return added;
 }
 
 // ==========================================

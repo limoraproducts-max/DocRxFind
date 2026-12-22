@@ -3,12 +3,8 @@ import type { User } from 'firebase/auth';
 import {
   AlertCircle,
   Banknote,
-  Building2,
   Clock,
-  Globe2,
   Loader2,
-  Smartphone,
-  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -18,6 +14,7 @@ import {
   formatInr,
 } from '../../config/rewardsConfig';
 import { RewardProfile, submitWithdrawalRequest } from '../../services/rewardsService';
+import { PaymentMethodLogo } from './PaymentMethodLogo';
 
 interface WithdrawalModalProps {
   open: boolean;
@@ -27,13 +24,6 @@ interface WithdrawalModalProps {
   onClose: () => void;
   onSuccess: (amountInr: number) => void;
 }
-
-const METHOD_ICONS: Record<WithdrawalMethod, typeof Wallet> = {
-  upi: Smartphone,
-  paytm: Wallet,
-  bank: Building2,
-  paypal: Globe2,
-};
 
 export function WithdrawalModal({
   open,
@@ -193,7 +183,6 @@ export function WithdrawalModal({
             </label>
             <div className="grid grid-cols-2 gap-2">
               {WITHDRAWAL_METHODS.map((m) => {
-                const Icon = METHOD_ICONS[m.id];
                 const active = method === m.id;
                 return (
                   <button
@@ -203,7 +192,7 @@ export function WithdrawalModal({
                       setMethod(m.id);
                       setError(null);
                     }}
-                    className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                    className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col items-start gap-1.5 ${
                       active
                         ? 'bg-[#00897B] border-[#00897B] text-white shadow-sm'
                         : darkMode
@@ -211,11 +200,13 @@ export function WithdrawalModal({
                         : 'bg-[#F5F7F8] border-[#E2E8F0] text-slate-800 hover:border-[#00897B]'
                     }`}
                   >
-                    <Icon className="w-4 h-4 mb-1" />
-                    <p className="text-xs font-extrabold leading-tight">{m.label}</p>
-                    <p className={`text-[10px] truncate mt-0.5 ${active ? 'text-teal-100' : subText}`}>
-                      {m.labelBn}
-                    </p>
+                    <PaymentMethodLogo method={m.id} />
+                    <div className="min-w-0 w-full">
+                      <p className="text-xs font-extrabold leading-tight truncate">{m.label}</p>
+                      <p className={`text-[10px] truncate mt-0.5 ${active ? 'text-teal-100' : subText}`}>
+                        {m.labelBn}
+                      </p>
+                    </div>
                   </button>
                 );
               })}

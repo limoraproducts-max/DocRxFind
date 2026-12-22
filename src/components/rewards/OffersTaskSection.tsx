@@ -6,11 +6,14 @@ import {
   Clock,
   Download,
   ExternalLink,
+  Globe2,
   Loader2,
   Send,
   ShieldAlert,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
+import { getPartnerOffersByCategory } from '../../config/partnerOffersCatalog';
 import {
   buildOfferTrackingUrl,
   formatInr,
@@ -52,6 +55,7 @@ export function OffersTaskSection({
   const isInstall = category === 'install';
   const filteredOffers = offers.filter((o) => o.category === category);
   const filteredSubs = submissions.filter((s) => s.category === category);
+  const partnerCatalog = getPartnerOffersByCategory(category);
 
   const innerBg = darkMode ? 'bg-slate-950 border-slate-800' : 'bg-[#F5F7F8] border-[#E2E8F0]';
   const subText = darkMode ? 'text-slate-400' : 'text-slate-500';
@@ -122,24 +126,16 @@ export function OffersTaskSection({
         </div>
       )}
 
-      {filteredOffers.length === 0 ? (
-        <div className={`rounded-2xl border border-dashed p-7 text-center space-y-1.5 ${innerBg}`}>
-          {isInstall ? (
-            <Download className={`w-7 h-7 mx-auto ${subText}`} />
-          ) : (
-            <ClipboardList className={`w-7 h-7 mx-auto ${subText}`} />
-          )}
-          <p className="text-xs font-extrabold">
-            {isInstall
-              ? 'No active App Install offers right now'
-              : 'No active Mini Tasks right now'}
-          </p>
-          <p className={`text-[11px] max-w-xs mx-auto ${subText}`}>
-            New verified partner campaigns appear here as soon as the admin activates them in the Admin Console.
-          </p>
-        </div>
-      ) : (
+      {filteredOffers.length > 0 && (
         <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className={`text-[11px] font-extrabold uppercase tracking-wide ${subText}`}>
+              Active Tracked Campaigns ({filteredOffers.length})
+            </p>
+            <span className="text-[10px] font-bold text-emerald-500 inline-flex items-center gap-1">
+              <Sparkles className="w-3 h-3" /> In-Wallet Payout
+            </span>
+          </div>
           {filteredOffers.map((offer) => {
             const isExpanded = expandedClaimId === offer.id;
             const isBusy = submittingId === offer.id;
@@ -228,6 +224,103 @@ export function OffersTaskSection({
           })}
         </div>
       )}
+
+      {/* Real India-Friendly Partner Networks Catalog (Always Available) */}
+      <div className="space-y-3 pt-1">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className={`text-[11px] font-extrabold uppercase tracking-wide flex items-center gap-1.5 ${subText}`}>
+            <Globe2 className="w-3.5 h-3.5 text-[#00897B]" />
+            <span>
+              {isInstall
+                ? `Verified App Install Networks (${partnerCatalog.length})`
+                : `Verified Micro-Task & Survey Networks (${partnerCatalog.length})`}
+            </span>
+          </p>
+          <span className="text-[10px] font-bold text-[#00897B]">
+            Real Official Platforms
+          </span>
+        </div>
+
+        <p className={`text-[11px] leading-relaxed ${subText}`}>
+          {isInstall
+            ? 'Explore real Indian & global CPI/CPA app install networks below. Disable VPN before installing any app so conversions track accurately.'
+            : 'Explore real India-friendly micro-task & paid survey platforms below. Complete tasks cleanly without VPN for verified rewards.'}
+        </p>
+
+        <div className="space-y-2.5">
+          {partnerCatalog.map((partner) => (
+            <article
+              key={partner.id}
+              className={`rounded-2xl border p-4 space-y-2.5 transition-colors ${innerBg}`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="px-2 py-0.5 rounded-md bg-[#00897B]/15 text-[#00897B] text-[10px] font-extrabold">
+                      {partner.networkName}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                        darkMode ? 'bg-slate-800 text-slate-300' : 'bg-white border border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {partner.payoutType}
+                    </span>
+                  </div>
+                  <h5 className="text-sm font-extrabold leading-tight">{partner.title}</h5>
+                  <p className={`text-[11px] leading-relaxed ${subText}`}>
+                    {partner.description}
+                  </p>
+                  <p className={`text-[11px] leading-relaxed opacity-90 ${subText}`}>
+                    {partner.descriptionBn}
+                  </p>
+                </div>
+
+                <div className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-300 text-right shrink-0">
+                  <p className="text-[9px] font-bold uppercase leading-none">Est. 40% Share</p>
+                  <p className="text-sm font-black font-mono leading-tight mt-0.5">
+                    {formatInr(partner.split.userRewardInr)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {partner.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      darkMode ? 'bg-slate-900 text-slate-400 border border-slate-800' : 'bg-white text-slate-600 border border-slate-200'
+                    }`}
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={vpnBlocked}
+                onClick={() => {
+                  if (vpnBlocked) {
+                    onShowToast('Please turn off VPN / Proxy before opening partner platforms.');
+                    return;
+                  }
+                  const ok = openExternalHttpsUrl(partner.officialUrl);
+                  if (ok) {
+                    onShowToast(`Opening ${partner.networkName} official site...`);
+                  }
+                }}
+                className="w-full min-h-[40px] px-4 rounded-xl bg-[#00897B] hover:bg-[#00695C] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <span>
+                  {isInstall ? `Open ${partner.networkName} Offers` : `Start on ${partner.networkName}`}
+                </span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            </article>
+          ))}
+        </div>
+      </div>
 
       {filteredSubs.length > 0 && (
         <div className="space-y-2 pt-1">
