@@ -17,6 +17,7 @@ import { MedicineAtoZView } from './components/MedicineAtoZView';
 import { BloodOxygenHubView } from './components/BloodOxygenHubView';
 import { RewardsLoyaltyView } from './components/rewards/RewardsLoyaltyView';
 import { AdminPayoutView } from './components/rewards/AdminPayoutView';
+import { PrivacyPolicyView } from './components/PrivacyPolicyView';
 import { NotificationSettingsModal } from './components/NotificationSettingsModal';
 import { SosModal } from './components/SosModal';
 import { BottomNavBar, type MainTabId } from './components/BottomNavBar';
@@ -57,6 +58,7 @@ import {
   type SearchCarePlan,
 } from './lib/careReminders';
 import { reverseGeocodeMultiSource } from './lib/locationSearch';
+import { formatTimeIST, getTodayDateKey } from './lib/liveDate';
 
 type ActiveScreen =
   | { type: 'home' }
@@ -84,7 +86,8 @@ type ActiveScreen =
   | { type: 'medicine_az'; initialQuery?: string }
   | { type: 'blood_oxygen'; initialBloodGroup?: BloodGroup }
   | { type: 'rewards' }
-  | { type: 'admin' };
+  | { type: 'admin' }
+  | { type: 'privacy' };
 
 const STORAGE_KEYS = {
   district: 'dk_v2_district_id',
@@ -125,6 +128,7 @@ function getScreenFromPathname(): ActiveScreen {
   const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
   if (path === '/admin') return { type: 'admin' };
   if (path === '/rewards') return { type: 'rewards' };
+  if (path === '/privacy' || path === '/privacy-policy') return { type: 'privacy' };
   return { type: 'home' };
 }
 
@@ -142,7 +146,16 @@ export function App() {
     useState<NotificationPermissionState>(() => getNotificationPermissionState());
   const [carePlan, setCarePlan] = useState<SearchCarePlan>(() => loadCareReminderPlan());
 
-  const { queueMap, verifyCompounderPin, dispatchQueueAction } = useLiveQueueSync();
+  const {
+    dateKey,
+    queueMap,
+    lastSyncedAt,
+    liveTotals,
+    refreshQueueNow,
+    bookLivePatient,
+    verifyCompounderPin,
+    dispatchQueueAction,
+  } = useLiveQueueSync();
 
   const firedAlarmKeysRef = useRef<Set<string>>(new Set());
   const lastTrackedQueryRef = useRef<string>(carePlan.lastQuery.toLowerCase());
@@ -162,9 +175,16 @@ export function App() {
     readStoredJson(STORAGE_KEYS.reminders, INITIAL_MEDICINE_REMINDERS)
   );
 
-  const [bookings, setBookings] = useState<TokenBooking[]>(() =>
-    readStoredJson(STORAGE_KEYS.bookings, INITIAL_BOOKINGS)
-  );
+  const [bookings, setBookings] = useState<TokenBooking[]>(() => {
+    const today = getTodayDateKey();
+    const stored = readStoredJson<TokenBooking[]>(STORAGE_KEYS.bookings, INITIAL_BOOKINGS);
+    // Drop fake legacy demo booking and mark previous-day bookings completed so nothing stale shows as active
+    return stored
+      .filter((b) => b.id !== 'bk-live-1')
+      .map((b) =>
+        b.status === 'active' && b.dateKey !== today ? { ...b, status: 'completed' as const } : b
+      );
+  });
 
   const [healthRecords, setHealthRecords] = useState<ScannedHealthRecord[]>(() =>
     readStoredJson(STORAGE_KEYS.records, INITIAL_HEALTH_RECORDS)
@@ -206,6 +226,17 @@ export function App() {
       // ignore
     }
   }, [bookings]);
+
+  // Archive any active booking automatically when date rolls over past midnight IST
+  useEffect(() => {
+    setBookings((prev) => {
+      const hasStale = prev.some((b) => b.status === 'active' && b.dateKey !== dateKey);
+      if (!hasStale) return prev;
+      return prev.map((b) =>
+        b.status === 'active' && b.dateKey !== dateKey ? { ...b, status: 'completed' } : b
+      );
+    });
+  }, [dateKey]);
 
   useEffect(() => {
     try {
@@ -327,7 +358,13 @@ export function App() {
   const navigateWithUrl = useCallback((next: ActiveScreen) => {
     setScreen(next);
     const desiredPath =
-      next.type === 'admin' ? '/admin' : next.type === 'rewards' ? '/rewards' : '/';
+      next.type === 'admin'
+        ? '/admin'
+        : next.type === 'rewards'
+        ? '/rewards'
+        : next.type === 'privacy'
+        ? '/privacy'
+        : '/';
     if (window.location.pathname !== desiredPath) {
       try {
         window.history.pushState({}, '', desiredPath);
@@ -503,15 +540,16 @@ export function App() {
     );
   };
 
-  const handleBookToken = (doctor: SpecialistDoctor) => {
-    const liveState = queueMap[doctor.id];
+  const handleBookToken = async (doctor: SpecialistDoctor) => {
+    const rawLive = queueMap[doctor.id];
+    const liveState = rawLive && rawLive.dateKey === dateKey ? rawLive : undefined;
     if (liveState?.chamberClosed) {
       showToast(`${doctor.name}'s chamber is closed today (আজ চেম্বার বন্ধ আছে)`);
       return;
     }
 
     const existing = bookings.find(
-      (b) => b.doctorId === doctor.id && b.status === 'active'
+      (b) => b.doctorId === doctor.id && b.status === 'active' && b.dateKey === dateKey
     );
     if (existing) {
       setScreen({ type: 'my_bookings' });
@@ -520,12 +558,13 @@ export function App() {
     }
 
     const dept = getDepartmentById(doctor.departmentId);
-    const nowTime = new Date().toLocaleTimeString('en-IN', {
-      hour: '2-digit',
-      minute: '2-digit',
+    const nowTime = formatTimeIST();
+    const result = await bookLivePatient({
+      doctorId: doctor.id,
+      departmentId: doctor.departmentId,
+      locationLabel: selectedDistrict.nameEn || doctor.area,
+      locationKey: selectedDistrict.nameEn || selectedDistrict.id,
     });
-    const liveCurrentToken = liveState?.currentToken ?? doctor.currentToken;
-    const assignedToken = Math.max(doctor.nextBookingToken, liveCurrentToken + 1);
 
     const newBooking: TokenBooking = {
       id: `bk-${Date.now()}`,
@@ -541,17 +580,18 @@ export function App() {
       lat: doctor.lat,
       lng: doctor.lng,
       fee: doctor.fee,
-      yourToken: assignedToken,
-      currentToken: liveCurrentToken,
+      yourToken: result.assignedToken,
+      currentToken: result.state?.currentToken ?? 0,
       avgMinsPerPatient: doctor.avgMinsPerPatient,
-      patientName: 'Subrata Chatterjee',
+      patientName: 'Patient',
       bookedAt: `Today · ${nowTime}`,
+      dateKey,
       status: 'active',
     };
 
     setBookings((prev) => [newBooking, ...prev]);
     showToast(
-      `Token #${newBooking.yourToken} booked with ${doctor.name} (সিরিয়াল বুক হয়েছে)`
+      `Live Token #${newBooking.yourToken} booked (${result.bookedTodayCount} total booked today)`
     );
   };
 
@@ -639,6 +679,11 @@ export function App() {
             onAddReminder={handleAddReminder}
             activeBookings={bookings}
             queueMap={queueMap}
+            liveTotals={liveTotals}
+            lastSyncedAt={lastSyncedAt}
+            onRefreshQueue={() => {
+              void refreshQueueNow();
+            }}
             onOpenCompounderPanel={() => setScreen({ type: 'compounder_panel' })}
             onOpenEmergencySos={() => setSosOpen(true)}
             onOpenAiChecker={() => setScreen({ type: 'ai_assistant' })}
@@ -662,12 +707,14 @@ export function App() {
               setScreen({ type: 'blood_oxygen', initialBloodGroup })
             }
             onOpenRewards={() => navigateWithUrl({ type: 'rewards' })}
+            onOpenPrivacy={() => navigateWithUrl({ type: 'privacy' })}
             onQuickBookDoctor={handleBookToken}
           />
         )}
 
         {screen.type === 'all_departments' && (
           <AllDepartmentsView
+            liveByDepartment={liveTotals.byDepartment}
             onBack={() => setScreen({ type: 'home' })}
             onSelectDepartment={(departmentId) =>
               setScreen({ type: 'department', departmentId, from: 'all_departments' })
@@ -728,6 +775,7 @@ export function App() {
 
         {screen.type === 'compounder_panel' && (
           <CompounderQueuePanelView
+            selectedDistrict={selectedDistrict}
             queueMap={queueMap}
             defaultDoctorId={activeBookings[0]?.doctorId}
             onVerifyPin={verifyCompounderPin}
@@ -822,6 +870,7 @@ export function App() {
           <RewardsLoyaltyView
             onBack={() => navigateWithUrl({ type: 'home' })}
             onOpenAdmin={() => navigateWithUrl({ type: 'admin' })}
+            onOpenPrivacy={() => navigateWithUrl({ type: 'privacy' })}
             onShowToast={showToast}
           />
         )}
@@ -829,6 +878,13 @@ export function App() {
         {screen.type === 'admin' && (
           <AdminPayoutView
             onBackToRewards={() => navigateWithUrl({ type: 'rewards' })}
+            onShowToast={showToast}
+          />
+        )}
+
+        {screen.type === 'privacy' && (
+          <PrivacyPolicyView
+            onBack={() => navigateWithUrl({ type: 'home' })}
             onShowToast={showToast}
           />
         )}

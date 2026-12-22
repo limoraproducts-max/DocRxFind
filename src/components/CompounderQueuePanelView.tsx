@@ -12,18 +12,27 @@ import {
   RefreshCw,
   ShieldCheck,
   Stethoscope,
+  Users,
 } from 'lucide-react';
 import {
   SPECIALIST_DOCTORS,
   getDepartmentById,
+  type DistrictOption,
 } from '../data/doctorsKhojData';
 import type {
   DoctorLiveQueueState,
   QueueActionType,
 } from '../hooks/useLiveQueueSync';
+import {
+  formatRelativeTime,
+  formatTodayDisplayDate,
+  getTodayDateKey,
+  slugifyLocationKey,
+} from '../lib/liveDate';
 import { Medical3DIcon } from './Medical3DIcon';
 
 interface CompounderQueuePanelViewProps {
+  selectedDistrict: DistrictOption;
   queueMap: Record<string, DoctorLiveQueueState>;
   defaultDoctorId?: string;
   onVerifyPin: (pin: string) => Promise<{ ok: boolean; error?: string }>;
@@ -31,13 +40,19 @@ interface CompounderQueuePanelViewProps {
     pin: string,
     doctorId: string,
     action: QueueActionType,
-    initialToken?: number
+    meta?: {
+      departmentId?: string;
+      locationKey?: string;
+      locationLabel?: string;
+      count?: number;
+    }
   ) => Promise<{ ok: boolean; state?: DoctorLiveQueueState; error?: string }>;
   onOpenMyBookings: () => void;
   onBack: () => void;
 }
 
 export function CompounderQueuePanelView({
+  selectedDistrict,
   queueMap,
   defaultDoctorId,
   onVerifyPin,
@@ -53,22 +68,34 @@ export function CompounderQueuePanelView({
   const [selectedDoctorId, setSelectedDoctorId] = useState<string>(
     defaultDoctorId || SPECIALIST_DOCTORS[0].id
   );
+  const [exactCountInput, setExactCountInput] = useState('');
   const [busyAction, setBusyAction] = useState<QueueActionType | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
   const selectedDoctor =
     SPECIALIST_DOCTORS.find((d) => d.id === selectedDoctorId) ?? SPECIALIST_DOCTORS[0];
   const dept = getDepartmentById(selectedDoctor.departmentId);
+  const todayKey = getTodayDateKey();
+  const todayLabel = formatTodayDisplayDate();
 
-  const liveState: DoctorLiveQueueState = queueMap[selectedDoctor.id] ?? {
-    doctorId: selectedDoctor.id,
-    currentToken: selectedDoctor.currentToken,
-    delayMins: 0,
-    chamberClosed: false,
-    statusMessageEn: 'Chamber running on time',
-    statusMessageBn: 'চেম্বার সময়মতো চলছে',
-    updatedAt: '',
-  };
+  const rawLive = queueMap[selectedDoctor.id];
+  const liveState: DoctorLiveQueueState =
+    rawLive && rawLive.dateKey === todayKey
+      ? rawLive
+      : {
+          dateKey: todayKey,
+          doctorId: selectedDoctor.id,
+          departmentId: selectedDoctor.departmentId,
+          locationKey: slugifyLocationKey(selectedDistrict.nameEn || selectedDoctor.district),
+          locationLabel: selectedDistrict.nameEn || selectedDoctor.area,
+          bookedTodayCount: 0,
+          currentToken: 0,
+          delayMins: 0,
+          chamberClosed: false,
+          statusMessageEn: 'Ready for live bookings today',
+          statusMessageBn: 'আজকের লাইভ সিরিয়াল বুকিং চালু আছে',
+          updatedAt: '',
+        };
 
   const handlePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,17 +116,17 @@ export function CompounderQueuePanelView({
     setPinInput('');
   };
 
-  const handleAction = async (action: QueueActionType) => {
+  const handleAction = async (action: QueueActionType, count?: number) => {
     if (!verifiedPin || busyAction) return;
     setBusyAction(action);
     setActionFeedback(null);
 
-    const res = await onDispatchAction(
-      verifiedPin,
-      selectedDoctor.id,
-      action,
-      selectedDoctor.currentToken
-    );
+    const res = await onDispatchAction(verifiedPin, selectedDoctor.id, action, {
+      departmentId: selectedDoctor.departmentId,
+      locationKey: slugifyLocationKey(selectedDistrict.nameEn || selectedDoctor.district),
+      locationLabel: selectedDistrict.nameEn || selectedDoctor.area,
+      count,
+    });
     setBusyAction(null);
 
     if (!res.ok) {
@@ -111,7 +138,20 @@ export function CompounderQueuePanelView({
       setActionFeedback(
         `Synced live to all patients: ${res.state.statusMessageEn} (${res.state.statusMessageBn})`
       );
+      if (action === 'set_booked_count') {
+        setExactCountInput('');
+      }
     }
+  };
+
+  const handleSetExactBooked = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseInt(exactCountInput.trim(), 10);
+    if (Number.isNaN(parsed) || parsed < 0 || parsed > 100000) {
+      setActionFeedback('Enter a valid patient count between 0 and 100000.');
+      return;
+    }
+    void handleAction('set_booked_count', parsed);
   };
 
   return (
@@ -136,7 +176,7 @@ export function CompounderQueuePanelView({
                 Doctor &amp; Compounder Queue Panel
               </h1>
               <p className="text-xs font-semibold text-teal-100 truncate">
-                ডাক্তার ও কম্পাউন্ডার সিরিয়াল কন্ট্রোল প্যানেল
+                লাইভ রোগী ও সিরিয়াল কন্ট্রোল · {todayLabel}
               </p>
             </div>
           </div>
@@ -159,7 +199,6 @@ export function CompounderQueuePanelView({
 
       <div className="dk-app-inner px-4 pt-5 space-y-5">
         {!verifiedPin ? (
-          /* PIN-PROTECTED CLINIC ASSISTANT LOGIN */
           <section className="max-w-md mx-auto bg-white rounded-3xl border border-[#E2E8F0] shadow-[0_4px_20px_rgba(15,23,42,0.06)] p-6 space-y-5">
             <div className="flex flex-col items-center text-center space-y-2">
               <Medical3DIcon icon={Lock} theme="teal" size="lg" />
@@ -170,7 +209,8 @@ export function CompounderQueuePanelView({
                 কম্পাউন্ডার / রিসেপশন পিন দিয়ে লগইন করুন
               </p>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Updates made here sync in real time to every patient&apos;s Live Queue Tracker.
+                Update today&apos;s exact patient booking count (e.g. 500 walk-in/phone names) and
+                live chamber token for every patient in real time.
               </p>
             </div>
 
@@ -217,7 +257,6 @@ export function CompounderQueuePanelView({
             </div>
           </section>
         ) : (
-          /* LIVE COMPOUNDER CONTROL DASHBOARD */
           <>
             {/* Select Chamber / Doctor */}
             <section className="bg-white rounded-2xl border border-[#E2E8F0] shadow-[0_2px_10px_rgba(15,23,42,0.04)] p-4 space-y-3">
@@ -229,7 +268,7 @@ export function CompounderQueuePanelView({
                       Select Active Chamber (ডাক্তার বাছুন)
                     </p>
                     <p className="text-[11px] font-semibold text-[#00897B]">
-                      {dept.nameEn} · {selectedDoctor.hospital}
+                      {dept.nameEn} · {selectedDoctor.hospital} · Location: {selectedDistrict.nameEn}
                     </p>
                   </div>
                 </div>
@@ -251,17 +290,21 @@ export function CompounderQueuePanelView({
                 }}
                 className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#F5F7F8] border border-[#E2E8F0] focus:border-[#00897B] text-sm font-bold text-slate-900"
               >
-                {SPECIALIST_DOCTORS.map((doc) => (
-                  <option key={doc.id} value={doc.id}>
-                    {doc.name} ({doc.nameBn}) — {doc.hospital}
-                  </option>
-                ))}
+                {SPECIALIST_DOCTORS.map((doc) => {
+                  const st = queueMap[doc.id];
+                  const cnt = st && st.dateKey === todayKey ? st.bookedTodayCount : 0;
+                  return (
+                    <option key={doc.id} value={doc.id}>
+                      {doc.name} ({cnt} booked today) — {doc.hospital}
+                    </option>
+                  );
+                })}
               </select>
             </section>
 
-            {/* Current Live Token Display Board */}
+            {/* Current Live Token & Total Booked Today Display Board */}
             <section
-              className={`rounded-3xl border p-6 text-center space-y-2 shadow-[0_4px_18px_rgba(15,23,42,0.05)] ${
+              className={`rounded-3xl border p-5 space-y-3 shadow-[0_4px_18px_rgba(15,23,42,0.05)] ${
                 liveState.chamberClosed
                   ? 'bg-red-50 border-red-200'
                   : liveState.delayMins > 0
@@ -269,20 +312,91 @@ export function CompounderQueuePanelView({
                   : 'bg-white border-[#E2E8F0]'
               }`}
             >
-              <p className="text-xs font-bold text-slate-500">
-                Now Serving Live Token (বর্তমানে চলমান সিরিয়াল)
-              </p>
-              <p
-                className={`text-6xl font-black font-mono tabular-nums tracking-tight leading-none ${
-                  liveState.chamberClosed ? 'text-[#E53935]' : 'text-[#00897B]'
-                }`}
-              >
-                {liveState.chamberClosed ? 'CLOSED' : `#${liveState.currentToken}`}
-              </p>
-              <p className="text-sm font-extrabold text-slate-900 pt-1">
-                {liveState.statusMessageBn}
-              </p>
-              <p className="text-xs font-semibold text-slate-600">{liveState.statusMessageEn}</p>
+              <div className="grid grid-cols-2 gap-3 text-center divide-x divide-slate-200">
+                <div className="space-y-1">
+                  <p className="text-[11px] font-bold text-slate-500">
+                    Now Serving (চলমান)
+                  </p>
+                  <p
+                    className={`text-4xl sm:text-5xl font-black font-mono tabular-nums tracking-tight leading-none ${
+                      liveState.chamberClosed ? 'text-[#E53935]' : 'text-[#00897B]'
+                    }`}
+                  >
+                    {liveState.chamberClosed ? 'OFF' : `#${liveState.currentToken}`}
+                  </p>
+                </div>
+                <div className="space-y-1 pl-3">
+                  <p className="text-[11px] font-bold text-slate-500">
+                    Booked Today (আজ মোট)
+                  </p>
+                  <p className="text-4xl sm:text-5xl font-black font-mono tabular-nums tracking-tight leading-none text-slate-900">
+                    {liveState.bookedTodayCount}
+                  </p>
+                </div>
+              </div>
+
+              <div className="text-center pt-1">
+                <p className="text-sm font-extrabold text-slate-900">
+                  {liveState.statusMessageBn}
+                </p>
+                <p className="text-xs font-semibold text-slate-600">
+                  {liveState.statusMessageEn}
+                  {liveState.updatedAt ? ` · Updated ${formatRelativeTime(liveState.updatedAt)}` : ''}
+                </p>
+              </div>
+            </section>
+
+            {/* TODAY'S LIVE PATIENT REGISTRATION COUNT (Walk-in / Phone Booking Sync) */}
+            <section className="bg-white rounded-2xl border border-[#B2DFDB] p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#00897B]" />
+                <div>
+                  <h2 className="text-xs font-extrabold text-slate-900">
+                    Update Today&apos;s Total Patient Registrations (আজ মোট নাম লেখানো)
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    If 500 patients registered offline/phone today, set 500 here so every user sees it live.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => handleAction('add_walkin', 1)}
+                  className="min-h-[42px] px-3 rounded-xl bg-[#E0F2F1] hover:bg-[#B2DFDB] text-[#00695C] text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  +1 Walk-in Patient
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => handleAction('add_walkin', 10)}
+                  className="min-h-[42px] px-3 rounded-xl bg-[#E0F2F1] hover:bg-[#B2DFDB] text-[#00695C] text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  +10 Walk-in Patients
+                </button>
+              </div>
+
+              <form onSubmit={handleSetExactBooked} className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  max={100000}
+                  value={exactCountInput}
+                  onChange={(e) => setExactCountInput(e.target.value)}
+                  placeholder="Exact total today (e.g. 500)"
+                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#F5F7F8] border border-[#E2E8F0] focus:border-[#00897B] text-sm font-mono font-bold text-slate-900"
+                />
+                <button
+                  type="submit"
+                  disabled={busyAction !== null}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#00897B] hover:bg-[#00695C] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  Set Live Total
+                </button>
+              </form>
             </section>
 
             {actionFeedback && (
@@ -294,7 +408,6 @@ export function CompounderQueuePanelView({
 
             {/* LARGE EASY-TO-TAP COMPOUNDER ACTION BUTTONS */}
             <section className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {/* 1. Next Patient (+1) */}
               <button
                 type="button"
                 disabled={busyAction !== null}
@@ -310,10 +423,9 @@ export function CompounderQueuePanelView({
                 <ChevronRight className="w-8 h-8 shrink-0" aria-hidden="true" />
               </button>
 
-              {/* 2. Previous (-1) */}
               <button
                 type="button"
-                disabled={busyAction !== null || liveState.currentToken <= 1}
+                disabled={busyAction !== null || liveState.currentToken <= 0}
                 onClick={() => handleAction('prev')}
                 className="min-h-[82px] px-5 py-4 rounded-2xl bg-[#E3F2FD] hover:bg-blue-100 active:scale-[0.98] disabled:opacity-50 border border-blue-200 text-slate-900 flex items-center justify-between gap-3 transition-all cursor-pointer text-left"
               >
@@ -326,7 +438,6 @@ export function CompounderQueuePanelView({
                 </div>
               </button>
 
-              {/* 3. Doctor Delayed by 30 Mins */}
               <button
                 type="button"
                 disabled={busyAction !== null}
@@ -345,7 +456,6 @@ export function CompounderQueuePanelView({
                 <Clock className="w-7 h-7 text-amber-700 shrink-0" aria-hidden="true" />
               </button>
 
-              {/* 4. Chamber Closed Today / Reopen */}
               <button
                 type="button"
                 disabled={busyAction !== null}
@@ -370,7 +480,6 @@ export function CompounderQueuePanelView({
               </button>
             </section>
 
-            {/* Clear Delay Quick Button when Delay > 0 */}
             {liveState.delayMins > 0 && !liveState.chamberClosed && (
               <button
                 type="button"
@@ -386,9 +495,9 @@ export function CompounderQueuePanelView({
             <div className="rounded-2xl bg-white border border-[#E2E8F0] p-3.5 flex items-start gap-2.5">
               <ShieldCheck className="w-4 h-4 text-[#00897B] shrink-0 mt-0.5" />
               <p className="text-xs text-slate-600 leading-relaxed">
-                Every tap broadcasts immediately via live server sync to all patients viewing{' '}
-                <strong className="text-slate-900">{selectedDoctor.name}</strong> on Home,
-                Department Listings, and My Bookings.
+                Every update resets automatically each midnight (IST) and broadcasts live to all
+                patients viewing <strong className="text-slate-900">{selectedDoctor.name}</strong>{' '}
+                across Home, Department Listings, and My Bookings.
               </p>
             </div>
           </>

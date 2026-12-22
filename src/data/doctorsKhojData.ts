@@ -161,6 +161,7 @@ export interface TokenBooking {
   avgMinsPerPatient: number;
   patientName: string;
   bookedAt: string;
+  dateKey?: string;
   status: 'active' | 'completed' | 'cancelled';
 }
 
@@ -1616,29 +1617,7 @@ export const INITIAL_HEALTH_RECORDS: ScannedHealthRecord[] = [
   },
 ];
 
-export const INITIAL_BOOKINGS: TokenBooking[] = [
-  {
-    id: 'bk-live-1',
-    doctorId: 'doc-card-1',
-    doctorName: 'Dr. Debashish Chatterjee',
-    doctorNameBn: 'ডা. দেবাশীষ চ্যাটার্জি',
-    departmentId: 'cardiology',
-    departmentEn: 'Cardiology',
-    departmentBn: 'হৃদরোগ বিভাগ',
-    hospital: 'BM Birla Heart Research Centre',
-    area: 'Alipore, Kolkata',
-    phone: '+91 33 3040 3040',
-    lat: 22.5326,
-    lng: 88.3292,
-    fee: 800,
-    yourToken: 18,
-    currentToken: 14,
-    avgMinsPerPatient: 5,
-    patientName: 'Sri Ashim Chatterjee',
-    bookedAt: 'Today · 10:15 AM',
-    status: 'active',
-  },
-];
+export const INITIAL_BOOKINGS: TokenBooking[] = [];
 
 export function getDepartmentById(id: DepartmentSlug): MedicalDepartment {
   return MEDICAL_DEPARTMENTS.find((d) => d.id === id) ?? MEDICAL_DEPARTMENTS[3];

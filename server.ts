@@ -8,6 +8,7 @@ import { authRouter } from './server/routes/auth.ts';
 import { healthcareRouter } from './server/routes/healthcare.ts';
 import { locationRouter } from './server/routes/location.ts';
 import { queueRouter } from './server/routes/queue.ts';
+import { securityRouter } from './server/routes/security.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,12 +19,13 @@ async function startServer() {
 
   app.use(express.json({ limit: '10mb' }));
 
-  // Authenticated Patient Accounts, Gemini AI Medical Assistant, Real-Time Live Queue SSE, Live Location Discovery & Healthcare API routes
+  // Authenticated Patient Accounts, Gemini AI Medical Assistant, Real-Time Live Queue SSE, Live Location Discovery, Security & Healthcare API routes
   app.use('/api', aiRouter);
   app.use('/api', queueRouter);
   app.use('/api', authRouter);
   app.use('/api', locationRouter);
   app.use('/api', healthcareRouter);
+  app.use('/api', securityRouter);
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

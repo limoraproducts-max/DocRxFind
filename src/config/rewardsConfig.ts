@@ -39,6 +39,18 @@ export const REWARDS_CONFIG = {
   MIN_WITHDRAWAL_COINS: 10000,
   MAX_WITHDRAWAL_INR: 100000,
   TASK_COOLDOWN_SECONDS: 15,
+  READ_COOLDOWN_SECONDS: 20,
+  READ_TIMER_SECONDS: 15,
+  AD_GATE_SECONDS: 5,
+  DAILY_SPIN_LIMIT: 10,
+  ALLOWED_SPIN_COINS: [0, 10, 30, 50, 80] as readonly number[],
+
+  // Mandatory withdrawal criteria: at least 1 verified referral + ₹100 balance
+  MIN_REFERRALS_FOR_WITHDRAWAL: 1,
+
+  // Automated 60% Admin Profit / 40% User Payout split for Install & Earn + Mini Tasks
+  ADMIN_SHARE_RATIO: 0.6,
+  USER_SHARE_RATIO: 0.4,
 
   // Protected Admin Email (must match `isAdmin()` in `firestore.rules`)
   ADMIN_EMAIL: 'ankitamandal2225@gmail.com',
@@ -48,9 +60,62 @@ export const REWARDS_CONFIG = {
   ADMIN_QUERY_LIMIT: 100,
 } as const;
 
+export function calculateRevenueSplit(advertiserPayoutInr: number): {
+  advertiserPayoutInr: number;
+  userRewardInr: number;
+  adminProfitInr: number;
+  userRewardCoins: number;
+} {
+  const safe = Math.max(0, Number(advertiserPayoutInr) || 0);
+  const userRewardInr = Number((safe * REWARDS_CONFIG.USER_SHARE_RATIO).toFixed(2));
+  const adminProfitInr = Number((safe * REWARDS_CONFIG.ADMIN_SHARE_RATIO).toFixed(2));
+  const userRewardCoins = Math.round(userRewardInr * REWARDS_CONFIG.COINS_PER_INR);
+  return {
+    advertiserPayoutInr: Number(safe.toFixed(2)),
+    userRewardInr,
+    adminProfitInr,
+    userRewardCoins,
+  };
+}
+
+export function isValidHttpsUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  if (!trimmed.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function buildOfferTrackingUrl(baseUrl: string, uid: string): string {
+  const cleanBase = baseUrl.trim();
+  if (!isValidHttpsUrl(cleanBase)) return '';
+  if (cleanBase.includes('{uid}')) {
+    return cleanBase.replaceAll('{uid}', encodeURIComponent(uid));
+  }
+  const sep = cleanBase.includes('?') ? '&' : '?';
+  return `${cleanBase}${sep}subid=${encodeURIComponent(uid)}`;
+}
+
+export function openExternalHttpsUrl(url: string): boolean {
+  if (!isValidHttpsUrl(url)) return false;
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  return true;
+}
+
 export const ADSTERRA_CONFIG = {
   bannerSlotId: 'adsterra-banner-slot',
   socialBarSlotId: 'adsterra-social-bar',
+  interstitialSlotId: 'adsterra-interstitial-slot',
   /**
    * Paste your Adsterra Direct Link URL here (must start with https://).
    * Example: 'https://www.highperformanceformat.com/your-direct-link-key'
@@ -183,14 +248,31 @@ export const HEALTH_READ_TASKS: HealthReadTask[] = [
   },
 ];
 
-export const SPIN_SEGMENTS = [
-  { label: '10 Coins', sub: '₹0.10', color: '#0d9488' },
-  { label: '+10 Coins', sub: 'Loyalty', color: '#0f766e' },
-  { label: '10 Coins', sub: 'Bonus', color: '#14b8a6' },
-  { label: '+10 Coins', sub: 'Health XP', color: '#0284c7' },
-  { label: '10 Coins', sub: '₹0.10', color: '#f59e0b' },
-  { label: '+10 Coins', sub: 'Lucky', color: '#10b981' },
-] as const;
+export interface SpinSegment {
+  coins: number;
+  label: string;
+  sub: string;
+  color: string;
+  weight: number;
+}
+
+export const SPIN_SEGMENTS: SpinSegment[] = [
+  { coins: 0, label: '0 Coins', sub: 'Try Again', color: '#64748b', weight: 20 },
+  { coins: 50, label: '50 Coins', sub: '₹0.50', color: '#d97706', weight: 15 },
+  { coins: 10, label: '10 Coins', sub: '₹0.10', color: '#0d9488', weight: 30 },
+  { coins: 30, label: '30 Coins', sub: '₹0.30', color: '#0284c7', weight: 25 },
+  { coins: 80, label: '80 Coins', sub: '₹0.80', color: '#059669', weight: 10 },
+];
+
+export function pickWeightedSpinIndex(): number {
+  const total = SPIN_SEGMENTS.reduce((sum, seg) => sum + seg.weight, 0);
+  let r = Math.random() * total;
+  for (let i = 0; i < SPIN_SEGMENTS.length; i++) {
+    r -= SPIN_SEGMENTS[i].weight;
+    if (r <= 0) return i;
+  }
+  return 2; // fallback 10 coins
+}
 
 export function formatInr(value: number): string {
   return `₹${Number(value || 0).toFixed(2)}`;

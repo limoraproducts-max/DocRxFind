@@ -197,9 +197,9 @@ export function SwasthyaSathiView({ selectedDistrict, onBack }: SwasthyaSathiVie
                   </div>
 
                   <div className="rounded-xl bg-[#F5F7F8] border border-[#E2E8F0] p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-bold text-slate-800 inline-flex items-center gap-1.5 tabular-nums">
+                    <span className="font-bold text-slate-800 inline-flex items-center gap-1.5">
                       <BedDouble className="w-4 h-4 text-[#00897B]" />
-                      Est. Beds Open: {hospital.availableBeds}
+                      Live Beds: Call desk to confirm
                     </span>
                     <span className="font-mono text-[11px] font-bold text-[#00695C]">
                       ID: {hospital.swasthyaSathiId}

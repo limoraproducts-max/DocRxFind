@@ -11,6 +11,7 @@ import {
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   limit,
@@ -20,6 +21,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -27,9 +29,11 @@ import {
   REWARDS_CONFIG,
   WithdrawalMethod,
   WithdrawalStatus,
+  calculateRevenueSplit,
   getTodayDateKey,
   getYesterdayDateKey,
   isAdminEmail,
+  isValidHttpsUrl,
 } from '../config/rewardsConfig';
 import {
   OperationType,
@@ -49,7 +53,45 @@ export interface RewardProfile {
   totalWithdrawnInr: number;
   dailyCheckInDate: string;
   dailyCheckInStreak: number;
+  dailySpinDate?: string;
+  dailySpinCount?: number;
+  referralCount?: number;
   lastTaskAt: Timestamp | null;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export type OfferCategory = 'install' | 'micro_task';
+
+export interface OfferTask {
+  id: string;
+  title: string;
+  description: string;
+  steps: string;
+  category: OfferCategory;
+  advertiserPayoutInr: number;
+  userRewardInr: number;
+  adminProfitInr: number;
+  trackingUrl: string;
+  active: boolean;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface OfferSubmission {
+  id: string;
+  uid: string;
+  userEmail: string;
+  userName: string;
+  offerId: string;
+  offerTitle: string;
+  category: OfferCategory;
+  advertiserPayoutInr: number;
+  userRewardInr: number;
+  adminProfitInr: number;
+  proofNote: string;
+  status: WithdrawalStatus;
+  adminNote: string;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -194,6 +236,9 @@ export async function ensureRewardProfile(user: User): Promise<void> {
         totalWithdrawnInr: 0,
         dailyCheckInDate: '',
         dailyCheckInStreak: 0,
+        dailySpinDate: '',
+        dailySpinCount: 0,
+        referralCount: 0,
         lastTaskAt: serverTimestamp(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -299,11 +344,18 @@ export interface CompleteTaskResult {
   newInrBalance: number;
   earnedCoins: number;
   streak: number;
+  spinsUsedToday: number;
+}
+
+export function getSpinsUsedToday(profile: RewardProfile): number {
+  const today = getTodayDateKey();
+  return profile.dailySpinDate === today ? profile.dailySpinCount || 0 : 0;
 }
 
 export async function completeLoyaltyTask(
   user: User,
-  taskKind: TaskKind
+  taskKind: TaskKind,
+  spinCoins?: number
 ): Promise<CompleteTaskResult> {
   if (!user.emailVerified) {
     throw new Error('Please verify your email address before claiming loyalty rewards.');
@@ -334,6 +386,43 @@ export async function completeLoyaltyTask(
       const yesterday = getYesterdayDateKey();
       let nextDate = data.dailyCheckInDate || '';
       let nextStreak = data.dailyCheckInStreak || 0;
+      const currentSpinsUsed = data.dailySpinDate === today ? data.dailySpinCount || 0 : 0;
+
+      if (taskKind === 'lucky_spin') {
+        const awardCoins =
+          typeof spinCoins === 'number' && REWARDS_CONFIG.ALLOWED_SPIN_COINS.includes(spinCoins)
+            ? spinCoins
+            : REWARDS_CONFIG.COINS_PER_TASK;
+
+        if (currentSpinsUsed >= REWARDS_CONFIG.DAILY_SPIN_LIMIT) {
+          throw new Error(
+            `Daily spin limit reached (${REWARDS_CONFIG.DAILY_SPIN_LIMIT}/${REWARDS_CONFIG.DAILY_SPIN_LIMIT}). Come back tomorrow!`
+          );
+        }
+
+        const nextSpinCount = currentSpinsUsed + 1;
+        const nextCoins = (data.coins || 0) + awardCoins;
+        const nextInr = Number((nextCoins / REWARDS_CONFIG.COINS_PER_INR).toFixed(2));
+        const nextViews = (data.totalAdsViewed || 0) + 1;
+
+        tx.update(ref, {
+          coins: nextCoins,
+          inrBalance: nextInr,
+          totalAdsViewed: nextViews,
+          dailySpinDate: today,
+          dailySpinCount: nextSpinCount,
+          lastTaskAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        return {
+          newCoins: nextCoins,
+          newInrBalance: nextInr,
+          earnedCoins: awardCoins,
+          streak: nextStreak,
+          spinsUsedToday: nextSpinCount,
+        };
+      }
 
       if (taskKind === 'daily_checkin') {
         if (nextDate === today) {
@@ -363,6 +452,7 @@ export async function completeLoyaltyTask(
         newInrBalance: nextInr,
         earnedCoins: REWARDS_CONFIG.COINS_PER_TASK,
         streak: nextStreak,
+        spinsUsedToday: currentSpinsUsed,
       };
     });
   } catch (err) {
@@ -371,6 +461,7 @@ export async function completeLoyaltyTask(
       err instanceof Error &&
       (err.message.includes('Please wait ') ||
         err.message.includes('already claimed') ||
+        err.message.includes('Daily spin limit') ||
         err.message.includes('Wallet profile not found'))
     ) {
       throw err;
@@ -491,6 +582,11 @@ export async function submitWithdrawalRequest(
       }
       const profile = profileSnap.data() as RewardProfile;
 
+      if ((profile.referralCount || 0) < REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL) {
+        throw new Error(
+          `You must refer at least ${REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL} friend before requesting a withdrawal.`
+        );
+      }
       if (profile.coins < REWARDS_CONFIG.MIN_WITHDRAWAL_COINS) {
         throw new Error(
           `You need at least ${REWARDS_CONFIG.MIN_WITHDRAWAL_COINS.toLocaleString()} Coins (₹${REWARDS_CONFIG.MIN_WITHDRAWAL_INR}) to withdraw.`
@@ -533,6 +629,7 @@ export async function submitWithdrawalRequest(
       err instanceof Error &&
       (err.message.includes('Minimum withdrawal') ||
         err.message.includes('Insufficient wallet') ||
+        err.message.includes('You must refer at least') ||
         err.message.includes('You need at least') ||
         err.message.includes('Wallet profile not found'))
     ) {
@@ -633,4 +730,407 @@ export function formatPaymentDetailsForCopy(req: WithdrawalRequest): string {
     lines.push(`PayPal Email: ${details.paypalEmail}`);
   }
   return lines.join('\n');
+}
+
+// ==========================================
+// Referral Attribution (Min 1 Referral to Withdraw)
+// ==========================================
+
+const PENDING_REF_KEY = 'docrxfind_pending_ref_uid';
+
+export function savePendingReferralCode(uid: string): void {
+  const clean = (uid || '').trim();
+  if (!/^[a-zA-Z0-9_-]{6,128}$/.test(clean)) return;
+  try {
+    window.localStorage.setItem(PENDING_REF_KEY, clean);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getPendingReferralCode(): string {
+  try {
+    return (window.localStorage.getItem(PENDING_REF_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function clearPendingReferralCode(): void {
+  try {
+    window.localStorage.removeItem(PENDING_REF_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export async function claimReferralAttribution(
+  user: User,
+  rawReferrerUid: string
+): Promise<'claimed' | 'already_claimed' | 'invalid'> {
+  if (!user.emailVerified) {
+    throw new Error('Please verify your email first before applying a referral code.');
+  }
+  const referrerUid = (rawReferrerUid || '').trim();
+  if (!/^[a-zA-Z0-9_-]{6,128}$/.test(referrerUid)) {
+    throw new Error('Enter a valid referral invite code.');
+  }
+  if (referrerUid === user.uid) {
+    clearPendingReferralCode();
+    throw new Error('You cannot use your own referral link.');
+  }
+
+  const referralRef = doc(db, 'referrals', user.uid);
+  const referrerProfileRef = doc(db, 'reward_profiles', referrerUid);
+
+  try {
+    const result = await runTransaction(db, async (tx) => {
+      const existingRefSnap = await tx.get(referralRef);
+      if (existingRefSnap.exists()) {
+        return 'already_claimed' as const;
+      }
+
+      const referrerSnap = await tx.get(referrerProfileRef);
+      if (!referrerSnap.exists()) {
+        return 'invalid' as const;
+      }
+
+      const referrerData = referrerSnap.data() as RewardProfile;
+      const nextCount = (referrerData.referralCount || 0) + 1;
+
+      tx.update(referrerProfileRef, {
+        referralCount: nextCount,
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(referralRef, {
+        referredUid: user.uid,
+        referrerUid,
+        referredEmail: (user.email || '').trim().slice(0, 150),
+        createdAt: serverTimestamp(),
+      });
+
+      return 'claimed' as const;
+    });
+
+    if (result !== 'invalid') {
+      clearPendingReferralCode();
+    }
+    return result;
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('cannot use your own') ||
+        err.message.includes('valid referral') ||
+        err.message.includes('verify your email'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `referrals/${user.uid}`);
+  }
+}
+
+export async function checkHasClaimedReferral(uid: string): Promise<boolean> {
+  try {
+    const snap = await getDoc(doc(db, 'referrals', uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+// ==========================================
+// Offer Tasks (Install & Earn + Mini Tasks, 60% Admin / 40% User)
+// ==========================================
+
+export function subscribeActiveOffers(
+  onData: (offers: OfferTask[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, 'offer_tasks'),
+    where('active', '==', true),
+    orderBy('createdAt', 'desc'),
+    limit(REWARDS_CONFIG.HISTORY_QUERY_LIMIT)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<OfferTask, 'id'>),
+        }))
+      );
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'offer_tasks');
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeAllOffersAdmin(
+  onData: (offers: OfferTask[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, 'offer_tasks'),
+    orderBy('createdAt', 'desc'),
+    limit(REWARDS_CONFIG.ADMIN_QUERY_LIMIT)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<OfferTask, 'id'>),
+        }))
+      );
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'offer_tasks');
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export interface CreateOfferInput {
+  title: string;
+  description: string;
+  steps: string;
+  category: OfferCategory;
+  advertiserPayoutInr: number;
+  trackingUrl: string;
+}
+
+export async function adminCreateOffer(adminUser: User, input: CreateOfferInput): Promise<void> {
+  if (!adminUser.emailVerified || !isAdminEmail(adminUser.email)) {
+    throw new Error('Admin privileges required.');
+  }
+  const title = input.title.trim();
+  const description = input.description.trim();
+  const steps = input.steps.trim();
+  const trackingUrl = input.trackingUrl.trim();
+  const split = calculateRevenueSplit(input.advertiserPayoutInr);
+
+  if (title.length < 2 || title.length > 120) throw new Error('Title must be 2–120 characters.');
+  if (description.length < 2 || description.length > 500) {
+    throw new Error('Description must be 2–500 characters.');
+  }
+  if (steps.length < 2 || steps.length > 500) throw new Error('Steps must be 2–500 characters.');
+  if (split.advertiserPayoutInr < 1 || split.advertiserPayoutInr > 100000) {
+    throw new Error('Company payout must be between ₹1 and ₹100,000.');
+  }
+  if (!isValidHttpsUrl(trackingUrl) || trackingUrl.length > 500) {
+    throw new Error('Tracking URL must be a valid https:// link (max 500 chars).');
+  }
+
+  const ref = doc(collection(db, 'offer_tasks'));
+  try {
+    await setDoc(ref, {
+      title,
+      description,
+      steps,
+      category: input.category,
+      advertiserPayoutInr: split.advertiserPayoutInr,
+      userRewardInr: split.userRewardInr,
+      adminProfitInr: split.adminProfitInr,
+      trackingUrl,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'offer_tasks');
+  }
+}
+
+export async function adminToggleOfferActive(
+  adminUser: User,
+  offerId: string,
+  nextActive: boolean
+): Promise<void> {
+  if (!adminUser.emailVerified || !isAdminEmail(adminUser.email)) {
+    throw new Error('Admin privileges required.');
+  }
+  try {
+    await updateDoc(doc(db, 'offer_tasks', offerId), {
+      active: nextActive,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `offer_tasks/${offerId}`);
+  }
+}
+
+export async function adminDeleteOffer(adminUser: User, offerId: string): Promise<void> {
+  if (!adminUser.emailVerified || !isAdminEmail(adminUser.email)) {
+    throw new Error('Admin privileges required.');
+  }
+  try {
+    await deleteDoc(doc(db, 'offer_tasks', offerId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `offer_tasks/${offerId}`);
+  }
+}
+
+// ==========================================
+// Offer Completion Submissions (Pending -> Admin Approves 40% Credit)
+// ==========================================
+
+export async function submitOfferCompletion(
+  user: User,
+  profile: RewardProfile,
+  offer: OfferTask,
+  proofNote: string
+): Promise<void> {
+  if (!user.emailVerified) {
+    throw new Error('Please verify your email address before submitting an offer claim.');
+  }
+  const cleanProof = proofNote.trim().slice(0, 300);
+  const ref = doc(collection(db, 'offer_submissions'));
+  try {
+    await setDoc(ref, {
+      uid: user.uid,
+      userEmail: (user.email || profile.email).trim().slice(0, 150),
+      userName: sanitizeDisplayName(profile.displayName || user.displayName, user.email),
+      offerId: offer.id,
+      offerTitle: offer.title.slice(0, 120),
+      category: offer.category,
+      advertiserPayoutInr: offer.advertiserPayoutInr,
+      userRewardInr: offer.userRewardInr,
+      adminProfitInr: offer.adminProfitInr,
+      proofNote: cleanProof,
+      status: 'Pending',
+      adminNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'offer_submissions');
+  }
+}
+
+export function subscribeUserSubmissions(
+  uid: string,
+  onData: (items: OfferSubmission[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, 'offer_submissions'),
+    where('uid', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(REWARDS_CONFIG.HISTORY_QUERY_LIMIT)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<OfferSubmission, 'id'>),
+        }))
+      );
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'offer_submissions');
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeAllSubmissionsAdmin(
+  onData: (items: OfferSubmission[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, 'offer_submissions'),
+    orderBy('createdAt', 'desc'),
+    limit(REWARDS_CONFIG.ADMIN_QUERY_LIMIT)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<OfferSubmission, 'id'>),
+        }))
+      );
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'offer_submissions');
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function adminProcessOfferSubmission(
+  adminUser: User,
+  submission: OfferSubmission,
+  newStatus: 'Approved' | 'Rejected',
+  adminNote: string
+): Promise<void> {
+  if (!adminUser.emailVerified || !isAdminEmail(adminUser.email)) {
+    throw new Error('Admin privileges required.');
+  }
+  const subRef = doc(db, 'offer_submissions', submission.id);
+  const profRef = doc(db, 'reward_profiles', submission.uid);
+  const cleanNote = adminNote.trim().slice(0, 300);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const subSnap = await tx.get(subRef);
+      if (!subSnap.exists()) throw new Error('Submission not found.');
+      const existing = subSnap.data() as Omit<OfferSubmission, 'id'>;
+      if (existing.status !== 'Pending') {
+        throw new Error(`Already marked as ${existing.status}.`);
+      }
+
+      if (newStatus === 'Approved') {
+        const profSnap = await tx.get(profRef);
+        if (!profSnap.exists()) throw new Error('User wallet profile not found.');
+        const prof = profSnap.data() as RewardProfile;
+        const rewardCoins = Math.round(existing.userRewardInr * REWARDS_CONFIG.COINS_PER_INR);
+        const nextCoins = (prof.coins || 0) + rewardCoins;
+        const nextInr = Number((nextCoins / REWARDS_CONFIG.COINS_PER_INR).toFixed(2));
+
+        tx.update(profRef, {
+          coins: nextCoins,
+          inrBalance: nextInr,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.update(subRef, {
+        status: newStatus,
+        adminNote: cleanNote,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Already marked') ||
+        err.message.includes('not found') ||
+        err.message.includes('Admin privileges'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `offer_submissions/${submission.id}`);
+  }
 }

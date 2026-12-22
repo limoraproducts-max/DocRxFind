@@ -111,15 +111,18 @@ export function MyBookingsView({
 
             {activeBookings.map((booking) => {
               const liveState = queueMap[booking.doctorId];
-              const liveCurrentToken = liveState?.currentToken ?? booking.currentToken;
+              const liveCurrentToken = liveState?.currentToken ?? 0;
+              const liveBookedToday = liveState?.bookedTodayCount ?? 0;
               const delayMins = liveState?.delayMins ?? 0;
               const isClosed = liveState?.chamberClosed ?? false;
               const ahead = Math.max(0, booking.yourToken - liveCurrentToken);
               const estWaitMins = ahead * booking.avgMinsPerPatient + delayMins;
-              const isYourTurn = !isClosed && ahead === 0;
+              const isYourTurn = !isClosed && liveCurrentToken > 0 && ahead === 0;
               const progressPct = Math.min(
                 100,
-                Math.round((liveCurrentToken / Math.max(1, booking.yourToken)) * 100)
+                liveCurrentToken > 0
+                  ? Math.round((liveCurrentToken / Math.max(1, booking.yourToken)) * 100)
+                  : 0
               );
               const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${booking.lat},${booking.lng}`;
 
@@ -223,7 +226,8 @@ export function MyBookingsView({
                         <span className="inline-flex items-center gap-1">
                           <CalendarClock className="w-3.5 h-3.5 text-[#00897B]" />
                           <span>
-                            Patient: {booking.patientName} · {booking.bookedAt}
+                            Patient: {booking.patientName} · {booking.bookedAt} ·{' '}
+                            <strong className="text-[#00695C]">{liveBookedToday} booked today</strong>
                           </span>
                         </span>
                         <span className="font-mono tabular-nums text-[#00695C]">

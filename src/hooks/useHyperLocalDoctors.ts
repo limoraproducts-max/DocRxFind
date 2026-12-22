@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SPECIALIST_DOCTORS, type DepartmentSlug, type DistrictOption } from '../data/doctorsKhojData';
 import { fetchPhotonNearbyClient } from '../lib/locationSearch';
 import type { HealthcareProvider, ProviderCategory } from '../types/healthcare';
@@ -44,10 +44,30 @@ export function useHyperLocalDoctors(
 ) {
   const [liveClinics, setLiveClinics] = useState<HyperLocalClinicResult[]>([]);
   const [loading, setLoading] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string>('');
+  const [refreshTick, setRefreshTick] = useState(0);
+  const forceFreshRef = useRef(false);
+
+  const refreshNow = useCallback(() => {
+    forceFreshRef.current = true;
+    setRefreshTick((t) => t + 1);
+  }, []);
+
+  // Automatic silent hyper-local refresh every 60 seconds while app tab is visible
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setRefreshTick((t) => t + 1);
+      }
+    }, 60000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
+    const shouldForceFresh = forceFreshRef.current;
+    forceFreshRef.current = false;
 
     const fetchNearby = async () => {
       setLoading(true);
@@ -60,17 +80,28 @@ export function useHyperLocalDoctors(
         if (department) {
           params.set('department', department);
         }
+        if (shouldForceFresh) {
+          params.set('nocache', '1');
+        }
 
         let rawProviders: HealthcareProvider[] = [];
+        let fetchedIso = new Date().toISOString();
         try {
           const res = await fetch(`/api/location/nearby-healthcare?${params.toString()}`, {
             signal: controller.signal,
+            cache: 'no-store',
           });
           const ct = res.headers.get('content-type') || '';
           if (res.ok && ct.includes('application/json')) {
-            const data = (await res.json()) as { providers?: HealthcareProvider[] };
+            const data = (await res.json()) as {
+              providers?: HealthcareProvider[];
+              fetchedAt?: string;
+            };
             if (Array.isArray(data.providers)) {
               rawProviders = data.providers;
+            }
+            if (typeof data.fetchedAt === 'string') {
+              fetchedIso = data.fetchedAt;
             }
           }
         } catch {
@@ -86,6 +117,7 @@ export function useHyperLocalDoctors(
             location.lng,
             controller.signal
           );
+          fetchedIso = new Date().toISOString();
         }
 
         if (!active) return;
@@ -144,6 +176,7 @@ export function useHyperLocalDoctors(
         }
 
         setLiveClinics(mapped);
+        setLastUpdatedAt(fetchedIso);
       } catch {
         if (active) setLiveClinics([]);
       } finally {
@@ -157,8 +190,7 @@ export function useHyperLocalDoctors(
       active = false;
       controller.abort();
     };
-  }, [location.lat, location.lng, location.nameEn, location.fullLabel, department]);
+  }, [location.lat, location.lng, location.nameEn, location.fullLabel, department, refreshTick]);
 
-  return { liveClinics, loading };
+  return { liveClinics, loading, lastUpdatedAt, refreshNow };
 }
-

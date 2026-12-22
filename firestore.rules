@@ -164,6 +164,9 @@ service cloud.firestore {
           'totalWithdrawnInr',
           'dailyCheckInDate',
           'dailyCheckInStreak',
+          'dailySpinDate',
+          'dailySpinCount',
+          'referralCount',
           'lastTaskAt',
           'createdAt',
           'updatedAt'
@@ -179,9 +182,47 @@ service cloud.firestore {
         data.dailyCheckInDate is string && data.dailyCheckInDate.size() <= 10 &&
         data.dailyCheckInDate.matches('^([0-9]{4}-[0-9]{2}-[0-9]{2})?$') &&
         (data.dailyCheckInStreak is int) && data.dailyCheckInStreak >= 0 && data.dailyCheckInStreak <= 10000 &&
+        (!('dailySpinDate' in data) || (
+          data.dailySpinDate is string &&
+          data.dailySpinDate.size() <= 10 &&
+          data.dailySpinDate.matches('^([0-9]{4}-[0-9]{2}-[0-9]{2})?$')
+        )) &&
+        (!('dailySpinCount' in data) || (
+          (data.dailySpinCount is int) &&
+          data.dailySpinCount >= 0 &&
+          data.dailySpinCount <= 10
+        )) &&
+        (!('referralCount' in data) || (
+          (data.referralCount is int) &&
+          data.referralCount >= 0 &&
+          data.referralCount <= 1000000
+        )) &&
         data.lastTaskAt is timestamp &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidSpinTransition(oldData, newData) {
+      return ('dailySpinDate' in newData) &&
+        ('dailySpinCount' in newData) &&
+        newData.dailySpinDate.size() == 10 &&
+        (
+          (
+            (!('dailySpinDate' in oldData) || oldData.dailySpinDate != newData.dailySpinDate) &&
+            newData.dailySpinCount == 1
+          ) || (
+            ('dailySpinDate' in oldData) &&
+            oldData.dailySpinDate == newData.dailySpinDate &&
+            ('dailySpinCount' in oldData) &&
+            newData.dailySpinCount == oldData.dailySpinCount + 1 &&
+            newData.dailySpinCount <= 10
+          ) || (
+            ('dailySpinDate' in oldData) &&
+            oldData.dailySpinDate == newData.dailySpinDate &&
+            !('dailySpinCount' in oldData) &&
+            newData.dailySpinCount == 1
+          )
+        );
     }
 
     // --- Validation Blueprint: Method-Specific Payment Details ---
@@ -265,6 +306,164 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // --- Validation Blueprint: OfferTask (60% Admin / 40% User Split) ---
+    function isValidOfferTask(data) {
+      return data.keys().hasAll([
+          'title',
+          'description',
+          'steps',
+          'category',
+          'advertiserPayoutInr',
+          'userRewardInr',
+          'adminProfitInr',
+          'trackingUrl',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title',
+          'description',
+          'steps',
+          'category',
+          'advertiserPayoutInr',
+          'userRewardInr',
+          'adminProfitInr',
+          'trackingUrl',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 500 &&
+        data.steps is string && data.steps.size() >= 2 && data.steps.size() <= 500 &&
+        data.category is string && data.category in ['install', 'micro_task'] &&
+        (data.advertiserPayoutInr is int || data.advertiserPayoutInr is float) &&
+        data.advertiserPayoutInr >= 1 && data.advertiserPayoutInr <= 100000 &&
+        (data.userRewardInr is int || data.userRewardInr is float) &&
+        math.abs(data.userRewardInr - (data.advertiserPayoutInr * 0.40)) < 0.02 &&
+        (data.adminProfitInr is int || data.adminProfitInr is float) &&
+        math.abs(data.adminProfitInr - (data.advertiserPayoutInr * 0.60)) < 0.02 &&
+        data.trackingUrl is string && data.trackingUrl.size() >= 8 && data.trackingUrl.size() <= 500 &&
+        data.trackingUrl.matches('^https://.+$') &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: OfferSubmission ---
+    function isValidOfferSubmission(data) {
+      return data.keys().hasAll([
+          'uid',
+          'userEmail',
+          'userName',
+          'offerId',
+          'offerTitle',
+          'category',
+          'advertiserPayoutInr',
+          'userRewardInr',
+          'adminProfitInr',
+          'proofNote',
+          'status',
+          'adminNote',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'userEmail',
+          'userName',
+          'offerId',
+          'offerTitle',
+          'category',
+          'advertiserPayoutInr',
+          'userRewardInr',
+          'adminProfitInr',
+          'proofNote',
+          'status',
+          'adminNote',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 150 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        isValidId(data.offerId) &&
+        data.offerTitle is string && data.offerTitle.size() >= 2 && data.offerTitle.size() <= 120 &&
+        data.category is string && data.category in ['install', 'micro_task'] &&
+        (data.advertiserPayoutInr is int || data.advertiserPayoutInr is float) &&
+        data.advertiserPayoutInr >= 1 && data.advertiserPayoutInr <= 100000 &&
+        (data.userRewardInr is int || data.userRewardInr is float) &&
+        math.abs(data.userRewardInr - (data.advertiserPayoutInr * 0.40)) < 0.02 &&
+        (data.adminProfitInr is int || data.adminProfitInr is float) &&
+        math.abs(data.adminProfitInr - (data.advertiserPayoutInr * 0.60)) < 0.02 &&
+        data.proofNote is string && data.proofNote.size() <= 300 &&
+        data.status is string && data.status in ['Pending', 'Approved', 'Rejected'] &&
+        data.adminNote is string && data.adminNote.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: Referral ---
+    function isValidReferral(data, referredUid) {
+      return data.keys().hasAll(['referredUid', 'referrerUid', 'referredEmail', 'createdAt']) &&
+        data.keys().hasOnly(['referredUid', 'referrerUid', 'referredEmail', 'createdAt']) &&
+        isValidId(data.referredUid) &&
+        isValidId(data.referrerUid) &&
+        data.referredUid == referredUid &&
+        data.referrerUid != data.referredUid &&
+        data.referredEmail is string && data.referredEmail.size() >= 3 && data.referredEmail.size() <= 150 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Validation Blueprint: DoctorLiveStat (Public Non-PII Live Daily Board) ---
+    function isValidDoctorLiveStat(data) {
+      return data.keys().hasAll([
+          'dateKey',
+          'doctorId',
+          'departmentId',
+          'locationKey',
+          'locationLabel',
+          'bookedTodayCount',
+          'currentToken',
+          'delayMins',
+          'chamberClosed',
+          'statusMessageEn',
+          'statusMessageBn',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'dateKey',
+          'doctorId',
+          'departmentId',
+          'locationKey',
+          'locationLabel',
+          'bookedTodayCount',
+          'currentToken',
+          'delayMins',
+          'chamberClosed',
+          'statusMessageEn',
+          'statusMessageBn',
+          'updatedAt'
+        ]) &&
+        data.dateKey is string && data.dateKey.size() == 10 &&
+        data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.doctorId is string && data.doctorId.size() >= 1 && data.doctorId.size() <= 80 &&
+        data.doctorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.departmentId is string && data.departmentId.size() >= 1 && data.departmentId.size() <= 40 &&
+        data.departmentId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.locationKey is string && data.locationKey.size() >= 1 && data.locationKey.size() <= 64 &&
+        data.locationKey.matches('^[a-z0-9\\-]+$') &&
+        data.locationLabel is string && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 120 &&
+        (data.bookedTodayCount is int) && data.bookedTodayCount >= 0 && data.bookedTodayCount <= 100000 &&
+        (data.currentToken is int) && data.currentToken >= 0 && data.currentToken <= 100000 &&
+        (data.delayMins is int) && data.delayMins >= 0 && data.delayMins <= 600 &&
+        data.chamberClosed is bool &&
+        data.statusMessageEn is string && data.statusMessageEn.size() <= 200 &&
+        data.statusMessageBn is string && data.statusMessageBn.size() <= 200 &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection: Private Patient Profiles (PII Isolated) ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -335,6 +534,9 @@ service cloud.firestore {
         incoming().totalAdsViewed == 0 &&
         incoming().totalWithdrawnInr == 0 &&
         incoming().dailyCheckInStreak == 0 &&
+        (!('dailySpinDate' in incoming()) || incoming().dailySpinDate == '') &&
+        (!('dailySpinCount' in incoming()) || incoming().dailySpinCount == 0) &&
+        (!('referralCount' in incoming()) || incoming().referralCount == 0) &&
         incoming().lastTaskAt == request.time &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
@@ -346,6 +548,7 @@ service cloud.firestore {
         incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
+          // Action 1: Non-spin loyalty tasks (+10 coins, 15s cooldown)
           (
             isOwner(userId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -370,6 +573,29 @@ service cloud.firestore {
             ) &&
             incoming().lastTaskAt == request.time
           ) ||
+          // Action 2: Lucky Spin (0, 10, 30, 50, 80 coins, max 10 spins/day, 15s cooldown)
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coins',
+              'inrBalance',
+              'totalAdsViewed',
+              'dailySpinDate',
+              'dailySpinCount',
+              'lastTaskAt',
+              'updatedAt'
+            ]) &&
+            (incoming().coins - existing().coins) in [0, 10, 30, 50, 80] &&
+            math.abs(incoming().inrBalance - (incoming().coins / 100.0)) < 0.001 &&
+            incoming().totalAdsViewed == existing().totalAdsViewed + 1 &&
+            isValidSpinTransition(existing(), incoming()) &&
+            (
+              existing().totalAdsViewed == 0 ||
+              request.time >= existing().lastTaskAt + duration.value(15, 's')
+            ) &&
+            incoming().lastTaskAt == request.time
+          ) ||
+          // Action 3: Owner Withdrawal Deduction (requires >= ₹100 AND >= 1 verified referral)
           (
             isOwner(userId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -378,11 +604,14 @@ service cloud.firestore {
               'totalWithdrawnInr',
               'updatedAt'
             ]) &&
+            ('referralCount' in existing()) &&
+            existing().referralCount >= 1 &&
             incoming().coins >= 0 &&
             existing().coins - incoming().coins >= 10000 &&
             math.abs(incoming().inrBalance - (incoming().coins / 100.0)) < 0.001 &&
             math.abs((incoming().totalWithdrawnInr - existing().totalWithdrawnInr) - ((existing().coins - incoming().coins) / 100.0)) < 0.001
           ) ||
+          // Action 4: Owner Display Name edit
           (
             isOwner(userId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -390,6 +619,23 @@ service cloud.firestore {
               'updatedAt'
             ])
           ) ||
+          // Action 5: Verified Referral Increment (atomic with /referrals/{request.auth.uid} creation)
+          (
+            userId != request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'referralCount',
+              'updatedAt'
+            ]) &&
+            (
+              (!('referralCount' in existing()) && incoming().referralCount == 1) ||
+              (('referralCount' in existing()) && incoming().referralCount == existing().referralCount + 1)
+            ) &&
+            !exists(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == userId &&
+            getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referredUid == request.auth.uid
+          ) ||
+          // Action 6: Admin Offer Credit (40% share) or Rejection Refund
           (
             isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -424,6 +670,8 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)) &&
+        ('referralCount' in get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data) &&
+        get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.referralCount >= 1 &&
         getAfter(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins ==
           get(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins - incoming().coinsRequested &&
         getAfter(/databases/$(database)/documents/reward_profiles/$(request.auth.uid)).data.coins >= 0;
@@ -449,6 +697,139 @@ service cloud.firestore {
           'adminNote',
           'updatedAt'
         ]);
+
+      allow delete: if false;
+    }
+
+    // --- Collection: Admin-Managed Offer Tasks (Install & Earn + Mini Tasks, 60/40 Split) ---
+    match /offer_tasks/{offerId} {
+      allow get: if isValidId(offerId) && isSignedIn() && (existing().active == true || isAdmin());
+      allow list: if isSignedIn() && (existing().active == true || isAdmin());
+
+      allow create: if isAdmin() &&
+        isValidId(offerId) &&
+        isValidOfferTask(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(offerId) &&
+        isValidOfferTask(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(offerId);
+    }
+
+    // --- Collection: Offer & Micro-Task Completion Submissions ---
+    match /offer_submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (
+        (isSignedIn() && existing().uid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if (isSignedIn() && existing().uid == request.auth.uid) || isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(submissionId) &&
+        isValidOfferSubmission(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'Pending' &&
+        incoming().adminNote == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/offer_tasks/$(incoming().offerId)) &&
+        get(/databases/$(database)/documents/offer_tasks/$(incoming().offerId)).data.active == true &&
+        get(/databases/$(database)/documents/offer_tasks/$(incoming().offerId)).data.category == incoming().category &&
+        get(/databases/$(database)/documents/offer_tasks/$(incoming().offerId)).data.advertiserPayoutInr == incoming().advertiserPayoutInr &&
+        get(/databases/$(database)/documents/offer_tasks/$(incoming().offerId)).data.userRewardInr == incoming().userRewardInr &&
+        get(/databases/$(database)/documents/offer_tasks/$(incoming().offerId)).data.adminProfitInr == incoming().adminProfitInr;
+
+      allow update: if isAdmin() &&
+        isValidId(submissionId) &&
+        isValidOfferSubmission(incoming()) &&
+        existing().status == 'Pending' &&
+        incoming().uid == existing().uid &&
+        incoming().offerId == existing().offerId &&
+        incoming().category == existing().category &&
+        incoming().advertiserPayoutInr == existing().advertiserPayoutInr &&
+        incoming().userRewardInr == existing().userRewardInr &&
+        incoming().adminProfitInr == existing().adminProfitInr &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().status in ['Approved', 'Rejected'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'adminNote',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // --- Collection: One-Time Immutable Referral Attribution Ledger ---
+    match /referrals/{referredUid} {
+      allow get: if isValidId(referredUid) && isSignedIn() && (
+        request.auth.uid == referredUid ||
+        existing().referrerUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if (isSignedIn() && existing().referrerUid == request.auth.uid) || isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(referredUid) &&
+        referredUid == request.auth.uid &&
+        isValidReferral(incoming(), request.auth.uid) &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/reward_profiles/$(incoming().referrerUid)) &&
+        (
+          (
+            !('referralCount' in get(/databases/$(database)/documents/reward_profiles/$(incoming().referrerUid)).data) &&
+            getAfter(/databases/$(database)/documents/reward_profiles/$(incoming().referrerUid)).data.referralCount == 1
+          ) || (
+            ('referralCount' in get(/databases/$(database)/documents/reward_profiles/$(incoming().referrerUid)).data) &&
+            getAfter(/databases/$(database)/documents/reward_profiles/$(incoming().referrerUid)).data.referralCount ==
+              get(/databases/$(database)/documents/reward_profiles/$(incoming().referrerUid)).data.referralCount + 1
+          )
+        );
+
+      allow update, delete: if false;
+    }
+
+    // --- Collection: Live Daily Doctor Booking Counts & Chamber Queue (Non-PII) ---
+    match /doctor_live_stats/{statId} {
+      allow get: if isValidId(statId);
+      allow list: if resource.data.dateKey is string;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(statId) &&
+        isValidDoctorLiveStat(incoming()) &&
+        statId == incoming().dateKey + '__' + incoming().doctorId &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            incoming().bookedTodayCount == 1 &&
+            incoming().currentToken == 0 &&
+            incoming().delayMins == 0 &&
+            incoming().chamberClosed == false
+          )
+        );
+
+      allow update: if isVerifiedUser() &&
+        isValidId(statId) &&
+        isValidDoctorLiveStat(incoming()) &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().doctorId == existing().doctorId &&
+        incoming().departmentId == existing().departmentId &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'bookedTodayCount',
+              'locationKey',
+              'locationLabel',
+              'updatedAt'
+            ]) &&
+            incoming().bookedTodayCount == existing().bookedTodayCount + 1
+          )
+        );
 
       allow delete: if false;
     }

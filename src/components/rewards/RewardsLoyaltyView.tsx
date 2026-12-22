@@ -12,8 +12,11 @@ import {
   Loader2,
   LogOut,
   Moon,
+  RefreshCw,
   Shield,
+  ShieldAlert,
   Sun,
+  Users,
   Wallet,
   XCircle,
 } from 'lucide-react';
@@ -25,22 +28,34 @@ import {
 } from '../../config/rewardsConfig';
 import { auth } from '../../lib/firebase';
 import {
+  OfferSubmission,
+  OfferTask,
   RewardProfile,
   TaskKind,
   WithdrawalRequest,
+  checkHasClaimedReferral,
+  claimReferralAttribution,
   completeLoyaltyTask,
   ensureRewardProfile,
+  getPendingReferralCode,
   rewardsSignOut,
+  savePendingReferralCode,
+  subscribeActiveOffers,
   subscribeRewardProfile,
+  subscribeUserSubmissions,
   subscribeUserWithdrawals,
 } from '../../services/rewardsService';
+import { checkVpnStatus, type VpnCheckResult } from '../../services/vpnDetector';
 import { MiniTaskHub } from './MiniTaskHub';
+import { ReferralCard } from './ReferralCard';
 import { RewardsAuthCard } from './RewardsAuthCard';
 import { WithdrawalModal } from './WithdrawalModal';
+import { WithdrawalSection } from './WithdrawalSection';
 
 interface RewardsLoyaltyViewProps {
   onBack: () => void;
   onOpenAdmin: () => void;
+  onOpenPrivacy?: () => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -87,6 +102,7 @@ function formatDate(ts: { toDate: () => Date } | null): string {
 export function RewardsLoyaltyView({
   onBack,
   onOpenAdmin,
+  onOpenPrivacy,
   onShowToast,
 }: RewardsLoyaltyViewProps) {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -102,7 +118,13 @@ export function RewardsLoyaltyView({
   const [authRevision, setAuthRevision] = useState(0);
   const [profile, setProfile] = useState<RewardProfile | null>(null);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
+  const [offers, setOffers] = useState<OfferTask[]>([]);
+  const [submissions, setSubmissions] = useState<OfferSubmission[]>([]);
   const [listenerError, setListenerError] = useState<string | null>(null);
+
+  const [hasClaimedReferral, setHasClaimedReferral] = useState(true);
+  const [vpnResult, setVpnResult] = useState<VpnCheckResult | null>(null);
+  const [checkingVpn, setCheckingVpn] = useState(false);
 
   const [cooldownLeft, setCooldownLeft] = useState<number>(0);
   const [submittingTask, setSubmittingTask] = useState<TaskKind | null>(null);
@@ -120,6 +142,41 @@ export function RewardsLoyaltyView({
     });
   };
 
+  // Capture ?ref= invite code from URL on mount
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const refCode = params.get('ref');
+      if (refCode) {
+        savePendingReferralCode(refCode);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const runVpnCheck = async (force = false) => {
+    setCheckingVpn(true);
+    try {
+      const res = await checkVpnStatus(force);
+      setVpnResult(res);
+      if (force) {
+        onShowToast(
+          res.vpnDetected
+            ? 'VPN / Proxy still detected. Please disable it to earn or withdraw.'
+            : 'Connection verified! No VPN / Proxy detected.'
+        );
+      }
+    } finally {
+      setCheckingVpn(false);
+    }
+  };
+
+  useEffect(() => {
+    void runVpnCheck(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setAuthUser(user);
@@ -127,6 +184,8 @@ export function RewardsLoyaltyView({
       if (!user) {
         setProfile(null);
         setWithdrawals([]);
+        setOffers([]);
+        setSubmissions([]);
         setListenerError(null);
       }
     });
@@ -139,11 +198,35 @@ export function RewardsLoyaltyView({
     let active = true;
     setListenerError(null);
 
-    void ensureRewardProfile(authUser).catch((err) => {
-      if (active) {
-        setListenerError(err instanceof Error ? err.message : 'Could not initialize wallet.');
-      }
-    });
+    void ensureRewardProfile(authUser)
+      .then(async () => {
+        if (!active) return;
+        const alreadyClaimed = await checkHasClaimedReferral(authUser.uid);
+        if (!active) return;
+        setHasClaimedReferral(alreadyClaimed);
+
+        if (!alreadyClaimed) {
+          const pendingRef = getPendingReferralCode();
+          if (pendingRef && pendingRef !== authUser.uid) {
+            try {
+              const claimRes = await claimReferralAttribution(authUser, pendingRef);
+              if (active && claimRes === 'claimed') {
+                setHasClaimedReferral(true);
+                onShowToast('Referral invite applied automatically!');
+              } else if (active && claimRes === 'already_claimed') {
+                setHasClaimedReferral(true);
+              }
+            } catch {
+              // ignore invalid pending ref automatically
+            }
+          }
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setListenerError(err instanceof Error ? err.message : 'Could not initialize wallet.');
+        }
+      });
 
     const unsubProfile = subscribeRewardProfile(
       authUser.uid,
@@ -165,12 +248,33 @@ export function RewardsLoyaltyView({
       }
     );
 
+    const unsubOffers = subscribeActiveOffers(
+      (list) => {
+        if (active) setOffers(list);
+      },
+      () => {
+        // Non-fatal if index is still building or empty
+      }
+    );
+
+    const unsubSubs = subscribeUserSubmissions(
+      authUser.uid,
+      (list) => {
+        if (active) setSubmissions(list);
+      },
+      () => {
+        // Non-fatal
+      }
+    );
+
     return () => {
       active = false;
       unsubProfile();
       unsubWithdrawals();
+      unsubOffers();
+      unsubSubs();
     };
-  }, [authReady, authUser, authRevision]);
+  }, [authReady, authUser, authRevision, onShowToast]);
 
   useEffect(() => {
     const computeRemaining = () => {
@@ -188,14 +292,30 @@ export function RewardsLoyaltyView({
     return () => window.clearInterval(timer);
   }, [profile]);
 
-  const handleCompleteTask = async (kind: TaskKind): Promise<boolean> => {
+  const vpnBlocked = Boolean(vpnResult?.vpnDetected);
+
+  const handleCompleteTask = async (kind: TaskKind, spinCoins?: number): Promise<boolean> => {
     if (!authUser) return false;
+    if (vpnBlocked) {
+      onShowToast('VPN / Proxy detected! Please disable VPN to earn coins.');
+      return false;
+    }
     setSubmittingTask(kind);
     try {
-      const res = await completeLoyaltyTask(authUser, kind);
-      onShowToast(
-        `+${res.earnedCoins} Coins (₹0.10) added! Total: ${res.newCoins.toLocaleString()} Coins`
-      );
+      const res = await completeLoyaltyTask(authUser, kind, spinCoins);
+      if (res.earnedCoins === 0) {
+        onShowToast(
+          `Better luck next time! 0 Coins won. Spins left today: ${
+            REWARDS_CONFIG.DAILY_SPIN_LIMIT - res.spinsUsedToday
+          }/${REWARDS_CONFIG.DAILY_SPIN_LIMIT}`
+        );
+      } else {
+        onShowToast(
+          `+${res.earnedCoins} Coins (₹${(
+            res.earnedCoins / REWARDS_CONFIG.COINS_PER_INR
+          ).toFixed(2)}) added! Total: ${res.newCoins.toLocaleString()} Coins`
+        );
+      }
       return true;
     } catch (err) {
       onShowToast(err instanceof Error ? err.message : 'Could not claim reward. Try again.');
@@ -205,7 +325,10 @@ export function RewardsLoyaltyView({
     }
   };
 
-  const canWithdraw = (profile?.coins ?? 0) >= REWARDS_CONFIG.MIN_WITHDRAWAL_COINS;
+  const referralCount = profile?.referralCount ?? 0;
+  const hasMinBalance = (profile?.coins ?? 0) >= REWARDS_CONFIG.MIN_WITHDRAWAL_COINS;
+  const hasMinReferral = referralCount >= REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL;
+  const canWithdraw = hasMinBalance && hasMinReferral && !vpnBlocked;
   const progressPct = Math.min(
     100,
     Math.round(((profile?.coins ?? 0) / REWARDS_CONFIG.MIN_WITHDRAWAL_COINS) * 100)
@@ -301,6 +424,32 @@ export function RewardsLoyaltyView({
       </header>
 
       <div className="dk-app-inner px-4 pt-4 space-y-5">
+        {vpnBlocked && (
+          <div className="rounded-3xl bg-rose-600 text-white p-4 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <ShieldAlert className="w-6 h-6 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="text-sm font-extrabold">
+                  VPN / Proxy Detected — Earning Disabled
+                </p>
+                <p className="text-xs text-rose-100 leading-relaxed">
+                  VPN বা Proxy ব্যবহার করে আয় করা নিষিদ্ধ। দয়া করে VPN বন্ধ করে “Re-check” বাটনে ক্লিক করুন।
+                  {vpnResult?.isp ? ` (${vpnResult.isp})` : ''}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={checkingVpn}
+              onClick={() => void runVpnCheck(true)}
+              className="min-h-[40px] px-4 rounded-xl bg-white text-rose-700 hover:bg-rose-50 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingVpn ? 'animate-spin' : ''}`} />
+              <span>{checkingVpn ? 'Checking...' : 'Re-check'}</span>
+            </button>
+          </div>
+        )}
+
         {!authReady ? (
           <div className={`rounded-3xl border p-10 flex flex-col items-center gap-3 ${cardBg}`}>
             <Loader2 className="w-6 h-6 text-[#00897B] animate-spin" />
@@ -379,16 +528,23 @@ export function RewardsLoyaltyView({
                 </div>
                 <p className="text-[11px] text-teal-100 font-semibold">
                   {canWithdraw
-                    ? '🎉 Congratulations! You unlocked withdrawals. Tap Withdraw below.'
+                    ? '🎉 All withdrawal criteria met! Scroll below to request payout.'
+                    : !hasMinReferral
+                    ? 'Refer at least 1 friend + reach ₹100 (10,000 Coins) to unlock withdrawal.'
                     : `${remainingCoins.toLocaleString()} more Coins (₹${(remainingCoins / 100).toFixed(2)}) needed to unlock withdrawal.`}
                 </p>
               </div>
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-3 text-xs font-bold text-teal-100">
+                <div className="flex items-center flex-wrap gap-2.5 text-xs font-bold text-teal-100">
                   <span className="inline-flex items-center gap-1">
                     <Flame className="w-3.5 h-3.5 text-amber-300" />
                     {profile.dailyCheckInStreak}d streak
+                  </span>
+                  <span>•</span>
+                  <span className="inline-flex items-center gap-1">
+                    <Users className="w-3.5 h-3.5 text-emerald-300" />
+                    {referralCount}/{REWARDS_CONFIG.MIN_REFERRALS_FOR_WITHDRAWAL} ref
                   </span>
                   <span>•</span>
                   <span>Withdrawn: {formatInr(profile.totalWithdrawnInr)}</span>
@@ -396,26 +552,58 @@ export function RewardsLoyaltyView({
 
                 <button
                   type="button"
-                  disabled={!canWithdraw}
-                  onClick={() => setWithdrawModalOpen(true)}
-                  className={`min-h-[46px] px-5 rounded-2xl text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-all shrink-0 ${
+                  onClick={() => {
+                    const el = document.getElementById('rewards-withdraw-section');
+                    if (el) {
+                      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    } else if (canWithdraw) {
+                      setWithdrawModalOpen(true);
+                    }
+                  }}
+                  className={`min-h-[46px] px-5 rounded-2xl text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-all shrink-0 cursor-pointer ${
                     canWithdraw
-                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-lg cursor-pointer active:scale-95'
-                      : 'bg-white/20 text-white/70 cursor-not-allowed'
+                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-lg active:scale-95'
+                      : 'bg-white/20 hover:bg-white/30 text-white'
                   }`}
                 >
                   <Banknote className="w-4 h-4" />
-                  <span>{canWithdraw ? 'Withdraw Funds' : 'Withdraw (Min ₹100)'}</span>
+                  <span>{canWithdraw ? 'Withdraw Funds' : 'Withdraw Criteria'}</span>
                 </button>
               </div>
             </section>
 
             <MiniTaskHub
               darkMode={darkMode}
+              user={authUser}
               profile={profile}
+              offers={offers}
+              submissions={submissions}
+              vpnBlocked={vpnBlocked}
               cooldownLeft={cooldownLeft}
               submittingTask={submittingTask}
               onCompleteTask={handleCompleteTask}
+              onShowToast={onShowToast}
+            />
+
+            <ReferralCard
+              darkMode={darkMode}
+              user={authUser}
+              profile={profile}
+              hasClaimedReferral={hasClaimedReferral}
+              onReferralClaimed={() => setHasClaimedReferral(true)}
+              onShowToast={onShowToast}
+            />
+
+            <WithdrawalSection
+              darkMode={darkMode}
+              user={authUser}
+              profile={profile}
+              vpnBlocked={vpnBlocked}
+              onSuccess={(amt) => {
+                onShowToast(
+                  `Withdrawal request for ₹${amt} submitted! Manual payout takes 7–14 business days.`
+                );
+              }}
             />
 
             <section className={`rounded-3xl border shadow-sm overflow-hidden ${cardBg}`}>
@@ -436,7 +624,7 @@ export function RewardsLoyaltyView({
                   <Banknote className={`w-8 h-8 mx-auto ${subText}`} />
                   <p className="text-xs font-bold">No withdrawal requests yet</p>
                   <p className={`text-[11px] ${subText}`}>
-                    Reach 10,000 Coins (₹100) to request your first manual payout.
+                    Reach ₹100 (10,000 Coins) &amp; refer at least 1 friend to request your first manual payout.
                   </p>
                 </div>
               ) : (
@@ -501,6 +689,18 @@ export function RewardsLoyaltyView({
               }}
             />
           </>
+        )}
+
+        {onOpenPrivacy && (
+          <div className="pt-2 pb-2 text-center">
+            <button
+              type="button"
+              onClick={onOpenPrivacy}
+              className={`text-xs font-bold hover:underline cursor-pointer ${subText}`}
+            >
+              Privacy Policy, Data Safety &amp; Account Deletion • গোপনীয়তা নীতি
+            </button>
+          </div>
         )}
       </div>
     </div>

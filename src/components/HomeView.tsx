@@ -26,12 +26,14 @@ import {
   Phone,
   Pill,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
   ShieldPlus,
   Star,
   Stethoscope,
   Ticket,
+  Users,
   Wind,
   X,
 } from 'lucide-react';
@@ -66,6 +68,11 @@ import {
   type NotificationPermissionState,
 } from '../lib/medicineAlarm';
 import type { SearchCarePlan } from '../lib/careReminders';
+import {
+  formatRelativeTime,
+  formatTodayDisplayDate,
+  slugifyLocationKey,
+} from '../lib/liveDate';
 import type { ProviderCategory } from '../types/healthcare';
 import { AdBannerSlot } from './AdBannerSlot';
 import { BrandLogo } from './BrandLogo';
@@ -121,6 +128,14 @@ interface HomeViewProps {
   ) => void;
   activeBookings: TokenBooking[];
   queueMap: Record<string, DoctorLiveQueueState>;
+  liveTotals?: {
+    totalBookedToday: number;
+    activeChambersToday: number;
+    byDepartment: Record<string, number>;
+    byLocation: Record<string, { booked: number; chambers: number }>;
+  };
+  lastSyncedAt?: string;
+  onRefreshQueue?: () => void;
   onOpenCompounderPanel: () => void;
   onOpenEmergencySos: () => void;
   onOpenAiChecker: () => void;
@@ -136,6 +151,7 @@ interface HomeViewProps {
   onOpenMedicineAtoZ: (initialQuery?: string) => void;
   onOpenBloodOxygenHub: (bloodGroup?: BloodGroup) => void;
   onOpenRewards?: () => void;
+  onOpenPrivacy?: () => void;
   onQuickBookDoctor: (doctor: SpecialistDoctor) => void;
 }
 
@@ -156,6 +172,9 @@ export function HomeView({
   onAddReminder,
   activeBookings,
   queueMap,
+  liveTotals,
+  lastSyncedAt,
+  onRefreshQueue,
   onOpenCompounderPanel,
   onOpenEmergencySos,
   onOpenAiChecker,
@@ -171,6 +190,7 @@ export function HomeView({
   onOpenMedicineAtoZ,
   onOpenBloodOxygenHub,
   onOpenRewards,
+  onOpenPrivacy,
   onQuickBookDoctor,
 }: HomeViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -183,7 +203,16 @@ export function HomeView({
   const [nearbyFilter, setNearbyFilter] = useState<'all' | ProviderCategory>('all');
 
   // Live hyper-local doctors, clinics, hospitals, labs & pharmacies for exact entered village/town/locality/PIN
-  const { liveClinics, loading: loadingLiveClinics } = useHyperLocalDoctors(selectedDistrict);
+  const {
+    liveClinics,
+    loading: loadingLiveClinics,
+    lastUpdatedAt: clinicsUpdatedAt,
+    refreshNow: refreshLocalClinics,
+  } = useHyperLocalDoctors(selectedDistrict);
+  const todayDisplay = formatTodayDisplayDate();
+  const currentLocationKey = slugifyLocationKey(selectedDistrict.nameEn || selectedDistrict.id);
+  const localPulse = liveTotals?.byLocation?.[currentLocationKey];
+  const latestFreshIso = clinicsUpdatedAt || lastSyncedAt || '';
 
   // Track search queries (universal search & disease-medicine finder) for multilingual daily caring reminders
   useEffect(() => {
@@ -294,8 +323,8 @@ export function HomeView({
   const livePrimaryQueue = primaryActiveBooking
     ? queueMap[primaryActiveBooking.doctorId]
     : undefined;
-  const primaryCurrentToken =
-    livePrimaryQueue?.currentToken ?? primaryActiveBooking?.currentToken ?? 0;
+  const primaryCurrentToken = livePrimaryQueue?.currentToken ?? 0;
+  const primaryBookedToday = livePrimaryQueue?.bookedTodayCount ?? 0;
   const primaryDelayMins = livePrimaryQueue?.delayMins ?? 0;
   const primaryClosed = livePrimaryQueue?.chamberClosed ?? false;
 
@@ -527,7 +556,8 @@ export function HomeView({
 
                     {searchResults.matchedDocs.map((doc) => {
                       const isFeatured = doc.rating >= 4.9;
-                      const liveToken = queueMap[doc.id]?.currentToken ?? doc.currentToken;
+                      const bookedToday = queueMap[doc.id]?.bookedTodayCount ?? 0;
+                      const liveToken = queueMap[doc.id]?.currentToken ?? 0;
                       return (
                         <button
                           key={doc.id}
@@ -543,8 +573,9 @@ export function HomeView({
                               {doc.name} ({doc.nameBn})
                             </p>
                             <p className="text-xs text-slate-500 truncate">
-                              {isFeatured ? '★ Featured Top Rated · ' : ''}
-                              {doc.hospital} · ₹{doc.fee} · Live #{liveToken}
+                              {isFeatured ? '★ Featured · ' : ''}
+                              {doc.hospital} · ₹{doc.fee} · {bookedToday} booked today
+                              {liveToken > 0 ? ` · #${liveToken}` : ''}
                             </p>
                           </div>
                           <span className="text-xs font-bold text-[#00897B] shrink-0 inline-flex items-center gap-1">
@@ -707,9 +738,24 @@ export function HomeView({
                 </p>
               </div>
             </div>
-            {loadingLiveClinics ? (
-              <Loader2 className="w-4 h-4 text-[#00897B] animate-spin shrink-0" />
-            ) : (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  refreshLocalClinics();
+                  onRefreshQueue?.();
+                }}
+                disabled={loadingLiveClinics}
+                aria-label="Refresh live local updates"
+                className="min-h-[34px] px-2.5 rounded-xl bg-[#F5F7F8] hover:bg-[#E0F2F1] border border-[#E2E8F0] text-[#00695C] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-60"
+              >
+                {loadingLiveClinics ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>Live</span>
+              </button>
               <button
                 type="button"
                 onClick={onOpenAllDepartments}
@@ -717,7 +763,25 @@ export function HomeView({
               >
                 All Depts →
               </button>
-            )}
+            </div>
+          </div>
+
+          {/* Live Hyper-Local Status Strip (Always Today's IST Date — Never Stale) */}
+          <div className="rounded-xl bg-[#E0F2F1]/55 border border-[#B2DFDB] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-1.5 font-extrabold text-[#00695C]">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              <span>LIVE · {todayDisplay}</span>
+              <span className="text-slate-400">·</span>
+              <span className="inline-flex items-center gap-1 tabular-nums">
+                <Users className="w-3.5 h-3.5" />
+                {localPulse && localPulse.booked > 0
+                  ? `${localPulse.booked} booked in ${selectedDistrict.nameEn}`
+                  : `${liveTotals?.totalBookedToday ?? 0} booked today`}
+              </span>
+            </div>
+            <span className="font-semibold text-slate-600 tabular-nums">
+              {latestFreshIso ? `Updated ${formatRelativeTime(latestFreshIso)}` : 'Syncing live...'}
+            </span>
           </div>
 
           {/* Nearby Healthcare Category Tabs */}
@@ -1142,7 +1206,10 @@ export function HomeView({
           </div>
 
           <div className="flex items-stretch gap-2.5 overflow-x-auto dk-no-scrollbar pb-1.5 -mx-1 px-1">
-            {MEDICAL_DEPARTMENTS.map((dept) => (
+            {MEDICAL_DEPARTMENTS.map((dept) => {
+              const bookedToday = liveTotals?.byDepartment?.[dept.id] ?? 0;
+              const docCount = SPECIALIST_DOCTORS.filter((d) => d.departmentId === dept.id).length;
+              return (
               <button
                 key={dept.id}
                 type="button"
@@ -1152,7 +1219,7 @@ export function HomeView({
                 <div className="w-full flex items-center justify-between gap-1">
                   <DepartmentIcon department={dept} size="sm" />
                   <span className="text-[10px] font-bold text-emerald-700 font-mono tabular-nums">
-                    {dept.onlineCount} live
+                    {bookedToday > 0 ? `${bookedToday} today` : `${docCount} drs`}
                   </span>
                 </div>
                 <div className="space-y-0.5 w-full">
@@ -1162,7 +1229,8 @@ export function HomeView({
                   <p className="text-[11px] font-bold text-[#00897B] truncate">{dept.nameBn}</p>
                 </div>
               </button>
-            ))}
+              );
+            })}
           </div>
         </section>
 
@@ -1225,9 +1293,14 @@ export function HomeView({
                     {primaryActiveBooking.hospital}, {primaryActiveBooking.area}
                   </p>
                 </div>
-                <span className="text-xs font-extrabold text-[#00695C] font-mono tabular-nums whitespace-nowrap">
-                  Your Token #{primaryActiveBooking.yourToken}
-                </span>
+                <div className="text-right shrink-0">
+                  <span className="block text-xs font-extrabold text-[#00695C] font-mono tabular-nums whitespace-nowrap">
+                    Your Token #{primaryActiveBooking.yourToken}
+                  </span>
+                  <span className="block text-[10px] font-bold text-slate-500 font-mono tabular-nums">
+                    {primaryBookedToday} booked today
+                  </span>
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2 text-center bg-white rounded-xl border border-[#E2E8F0] p-2.5">
@@ -1296,7 +1369,7 @@ export function HomeView({
                 onClick={() => onQuickBookDoctor(SPECIALIST_DOCTORS[0])}
                 className="min-h-[42px] px-4 rounded-xl bg-[#00897B] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
               >
-                Book Sample Token
+                Book Live Token
               </button>
             </div>
           )}
@@ -1543,9 +1616,20 @@ export function HomeView({
               </p>
             </div>
           </div>
-          <p className="text-[11px] text-slate-500 max-w-xs">
-            © {new Date().getFullYear()} DocRxFind. Healthcare information is for educational guidance only—always consult a qualified doctor.
-          </p>
+          <div className="flex flex-col items-center sm:items-end gap-1.5">
+            {onOpenPrivacy && (
+              <button
+                type="button"
+                onClick={onOpenPrivacy}
+                className="text-xs font-extrabold text-[#00897B] hover:underline cursor-pointer"
+              >
+                Privacy Policy &amp; Terms • গোপনীয়তা নীতি
+              </button>
+            )}
+            <p className="text-[11px] text-slate-500 max-w-xs">
+              © {new Date().getFullYear()} DocRxFind. Healthcare information is for educational guidance only—always consult a qualified doctor.
+            </p>
+          </div>
         </footer>
       </div>
     </div>

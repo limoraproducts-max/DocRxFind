@@ -1,15 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   BookOpen,
   CalendarCheck,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Coins,
+  Download,
   ExternalLink,
   Flame,
   Gift,
+  Infinity as InfinityIcon,
   Loader2,
+  Lock,
+  Megaphone,
   RotateCw,
+  ShieldAlert,
   Sparkles,
   Ticket,
 } from 'lucide-react';
@@ -19,45 +26,83 @@ import {
   REWARDS_CONFIG,
   SPIN_SEGMENTS,
   getTodayDateKey,
+  pickWeightedSpinIndex,
   triggerAdsterraDirectLink,
 } from '../../config/rewardsConfig';
-import type { RewardProfile, TaskKind } from '../../services/rewardsService';
+import {
+  getSpinsUsedToday,
+  type OfferSubmission,
+  type OfferTask,
+  type RewardProfile,
+  type TaskKind,
+} from '../../services/rewardsService';
+import { AdGateModal, type AdGatePurpose } from './AdGateModal';
+import { OffersTaskSection } from './OffersTaskSection';
 
 interface MiniTaskHubProps {
   darkMode: boolean;
+  user: User;
   profile: RewardProfile;
+  offers: OfferTask[];
+  submissions: OfferSubmission[];
+  vpnBlocked: boolean;
   cooldownLeft: number;
   submittingTask: TaskKind | null;
-  onCompleteTask: (kind: TaskKind) => Promise<boolean>;
+  onCompleteTask: (kind: TaskKind, spinCoins?: number) => Promise<boolean>;
+  onShowToast: (msg: string) => void;
 }
 
-type ActiveMiniTab = 'checkin' | 'spin' | 'scratch' | 'read';
+type ActiveMiniTab = 'checkin' | 'spin' | 'scratch' | 'read' | 'install' | 'micro';
+
+function getReadCooldownStorageKey(uid: string): string {
+  return `docrxfind_read_last_at_${uid}`;
+}
 
 export function MiniTaskHub({
   darkMode,
+  user,
   profile,
+  offers,
+  submissions,
+  vpnBlocked,
   cooldownLeft,
   submittingTask,
   onCompleteTask,
+  onShowToast,
 }: MiniTaskHubProps) {
   const [activeTab, setActiveTab] = useState<ActiveMiniTab>('checkin');
+
+  // Lucky Spin state (0, 50, 10, 30, 80 coins; 10 spins/day)
   const [spinAngle, setSpinAngle] = useState(0);
   const [spinning, setSpinning] = useState(false);
   const [spinResultText, setSpinResultText] = useState<string | null>(null);
+  const [spinResultCoins, setSpinResultCoins] = useState<number | null>(null);
 
+  // Scratch & Win state (must watch ad before scratching each card)
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
+  const [scratchAdUnlocked, setScratchAdUnlocked] = useState(false);
   const [scratchProgress, setScratchProgress] = useState(0);
   const [scratchRevealed, setScratchRevealed] = useState(false);
   const [scratchClaimedThisRound, setScratchClaimedThisRound] = useState(false);
 
+  // Read & Earn state (unlimited, 20s cooldown between reads, ad gate before crediting coins)
   const [activeReadId, setActiveReadId] = useState<string>(HEALTH_READ_TASKS[0].id);
   const [readTimer, setReadTimer] = useState<number>(0);
   const [readCompleted, setReadCompleted] = useState<boolean>(false);
+  const [readCooldownLeft, setReadCooldownLeft] = useState<number>(0);
+
+  // Ad Gate modal state
+  const [adGateOpen, setAdGateOpen] = useState(false);
+  const [adGatePurpose, setAdGatePurpose] = useState<AdGatePurpose | null>(null);
 
   const [directLinkNotice, setDirectLinkNotice] = useState<string | null>(null);
 
   const checkedInToday = profile.dailyCheckInDate === getTodayDateKey();
+  const spinsUsedToday = getSpinsUsedToday(profile);
+  const spinsLeftToday = Math.max(0, REWARDS_CONFIG.DAILY_SPIN_LIMIT - spinsUsedToday);
+  const spinLimitReached = spinsLeftToday === 0;
+
   const isCoolingDown = cooldownLeft > 0;
   const busy = submittingTask !== null || spinning;
 
@@ -66,6 +111,30 @@ export function MiniTaskHub({
     : 'bg-white border-[#E2E8F0] text-slate-900';
   const subText = darkMode ? 'text-slate-400' : 'text-slate-500';
   const innerBg = darkMode ? 'bg-slate-950 border-slate-800' : 'bg-[#F5F7F8] border-[#E2E8F0]';
+
+  // Read & Earn 20s cooldown tracker (persisted in localStorage per user)
+  useEffect(() => {
+    const computeReadCooldown = () => {
+      try {
+        const raw = window.localStorage.getItem(getReadCooldownStorageKey(profile.uid));
+        const lastMs = raw ? Number(raw) : 0;
+        if (!lastMs || !Number.isFinite(lastMs)) {
+          setReadCooldownLeft(0);
+          return;
+        }
+        const elapsedSec = (Date.now() - lastMs) / 1000;
+        setReadCooldownLeft(
+          Math.max(0, Math.ceil(REWARDS_CONFIG.READ_COOLDOWN_SECONDS - elapsedSec))
+        );
+      } catch {
+        setReadCooldownLeft(0);
+      }
+    };
+
+    computeReadCooldown();
+    const id = window.setInterval(computeReadCooldown, 500);
+    return () => window.clearInterval(id);
+  }, [profile.uid]);
 
   useEffect(() => {
     if (readTimer <= 0) return;
@@ -81,9 +150,17 @@ export function MiniTaskHub({
     return () => window.clearInterval(id);
   }, [readTimer]);
 
-  const paintScratchCard = () => {
+  const paintScratchCard = (lockAgain = false) => {
+    if (lockAgain) {
+      setScratchAdUnlocked(false);
+    }
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas) {
+      setScratchProgress(0);
+      setScratchRevealed(false);
+      setScratchClaimedThisRound(false);
+      return;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -116,14 +193,14 @@ export function MiniTaskHub({
   };
 
   useEffect(() => {
-    if (activeTab === 'scratch') {
-      const t = window.setTimeout(paintScratchCard, 60);
+    if (activeTab === 'scratch' && scratchAdUnlocked) {
+      const t = window.setTimeout(() => paintScratchCard(false), 60);
       return () => window.clearTimeout(t);
     }
-  }, [activeTab]);
+  }, [activeTab, scratchAdUnlocked]);
 
   const scratchAtPoint = (clientX: number, clientY: number) => {
-    if (scratchRevealed) return;
+    if (!scratchAdUnlocked || scratchRevealed) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -154,6 +231,45 @@ export function MiniTaskHub({
     }
   };
 
+  const openAdGate = (purpose: AdGatePurpose) => {
+    if (vpnBlocked) {
+      onShowToast('Please turn off VPN / Proxy before completing earning tasks.');
+      return;
+    }
+    // Also fire Adsterra Direct Link immediately when configured (inside user gesture)
+    triggerAdsterraDirectLink();
+    setAdGatePurpose(purpose);
+    setAdGateOpen(true);
+  };
+
+  const handleAdGateComplete = async () => {
+    if (adGatePurpose === 'scratch_unlock') {
+      setAdGateOpen(false);
+      setAdGatePurpose(null);
+      setScratchAdUnlocked(true);
+      setScratchRevealed(false);
+      setScratchClaimedThisRound(false);
+      setScratchProgress(0);
+      return;
+    }
+
+    if (adGatePurpose === 'read_claim') {
+      const ok = await onCompleteTask('read_earn');
+      setAdGateOpen(false);
+      setAdGatePurpose(null);
+      if (ok) {
+        try {
+          window.localStorage.setItem(getReadCooldownStorageKey(profile.uid), String(Date.now()));
+        } catch {
+          // ignore
+        }
+        setReadCooldownLeft(REWARDS_CONFIG.READ_COOLDOWN_SECONDS);
+        setReadCompleted(false);
+        setReadTimer(0);
+      }
+    }
+  };
+
   const handleOpenSponsorLink = () => {
     const opened = triggerAdsterraDirectLink();
     if (!opened) {
@@ -164,21 +280,44 @@ export function MiniTaskHub({
     }
   };
 
-  const handleRunSpin = async () => {
-    if (isCoolingDown || busy) return;
+  const handleRunSpin = () => {
+    if (vpnBlocked) {
+      onShowToast('Please turn off VPN / Proxy before spinning.');
+      return;
+    }
+    if (isCoolingDown || spinLimitReached || busy) return;
     setSpinResultText(null);
+    setSpinResultCoins(null);
     setSpinning(true);
 
-    const extraRotations = 5 * 360 + Math.floor(Math.random() * 360);
-    setSpinAngle((prev) => prev + extraRotations);
+    const winIndex = pickWeightedSpinIndex();
+    const wonSegment = SPIN_SEGMENTS[winIndex];
+    const step = 360 / SPIN_SEGMENTS.length;
+    const centerAngle = winIndex * step + step / 2;
+    const targetMod = (360 - centerAngle) % 360;
+
+    setSpinAngle((prev) => {
+      const currentMod = ((prev % 360) + 360) % 360;
+      const delta = (targetMod - currentMod + 360) % 360;
+      return prev + 5 * 360 + delta;
+    });
 
     window.setTimeout(async () => {
-      const ok = await onCompleteTask('lucky_spin');
+      const ok = await onCompleteTask('lucky_spin', wonSegment.coins);
       setSpinning(false);
       if (ok) {
-        setSpinResultText(`Awesome! +${REWARDS_CONFIG.COINS_PER_TASK} Coins (₹0.10) added to your wallet!`);
+        setSpinResultCoins(wonSegment.coins);
+        if (wonSegment.coins === 0) {
+          setSpinResultText('Oops! 0 Coins this time — better luck on your next spin! (০ কয়েন)');
+        } else {
+          setSpinResultText(
+            `Congratulations! You won +${wonSegment.coins} Coins (₹${(
+              wonSegment.coins / REWARDS_CONFIG.COINS_PER_INR
+            ).toFixed(2)})!`
+          );
+        }
       }
-    }, 2400);
+    }, 2500);
   };
 
   const selectedArticle =
@@ -190,6 +329,8 @@ export function MiniTaskHub({
       (seg, i) => `${seg.color} ${i * step}deg ${(i + 1) * step}deg`
     ).join(', ')})`;
   })();
+
+  const effectiveReadWait = Math.max(readCooldownLeft, cooldownLeft);
 
   return (
     <div className="space-y-4">
@@ -226,21 +367,35 @@ export function MiniTaskHub({
               <span>Daily Loyalty &amp; Mini-Task Hub</span>
             </h3>
             <p className={`text-xs mt-0.5 ${subText}`}>
-              প্রতিদিন মিনি-টাস্ক সম্পন্ন করুন এবং +{REWARDS_CONFIG.COINS_PER_TASK} কয়েন (₹0.10) অর্জন করুন
+              প্রতিদিন মিনি-টাস্ক সম্পন্ন করুন এবং কয়েন জিতে টাকা উইথড্র করুন
             </p>
           </div>
           <span className="px-2.5 py-1 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[11px] font-extrabold whitespace-nowrap shrink-0">
-            +{REWARDS_CONFIG.COINS_PER_TASK} Coins / Task
+            Up to 80 Coins
           </span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        {vpnBlocked && (
+          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 flex items-center gap-2 text-xs font-bold text-rose-500">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>VPN / Proxy detected — earning actions are temporarily paused until turned off.</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {(
             [
               { id: 'checkin', label: 'Daily Check-In', bn: 'চেক-ইন', icon: CalendarCheck },
-              { id: 'spin', label: 'Lucky Spin', bn: 'স্পিন হুইল', icon: RotateCw },
-              { id: 'scratch', label: 'Scratch & Win', bn: 'স্ক্র্যাচ কার্ড', icon: Ticket },
-              { id: 'read', label: 'Read & Earn', bn: 'পড়ে জিতুন', icon: BookOpen },
+              {
+                id: 'spin',
+                label: 'Lucky Spin',
+                bn: `${spinsLeftToday}/10 বাকি`,
+                icon: RotateCw,
+              },
+              { id: 'scratch', label: 'Scratch & Win', bn: 'অ্যাড + স্ক্র্যাচ', icon: Ticket },
+              { id: 'read', label: 'Read & Earn', bn: 'আনলিমিটেড', icon: BookOpen },
+              { id: 'install', label: 'Install & Earn', bn: 'অ্যাপ ইনস্টল', icon: Download },
+              { id: 'micro', label: 'Mini Tasks', bn: 'মাইক্রো টাস্ক', icon: ClipboardList },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -292,7 +447,7 @@ export function MiniTaskHub({
             <div className="pt-1">
               <button
                 type="button"
-                disabled={checkedInToday || isCoolingDown || busy}
+                disabled={checkedInToday || isCoolingDown || vpnBlocked || busy}
                 onClick={() => void onCompleteTask('daily_checkin')}
                 className="w-full max-w-xs mx-auto min-h-[48px] rounded-2xl bg-[#00897B] hover:bg-[#00695C] disabled:opacity-50 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
               >
@@ -317,31 +472,49 @@ export function MiniTaskHub({
 
         {activeTab === 'spin' && (
           <div className={`rounded-2xl border p-5 flex flex-col items-center text-center space-y-4 ${innerBg}`}>
-            <div className="relative flex flex-col items-center">
+            <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold">
+              <span className="px-3 py-1 rounded-full bg-teal-500/15 text-[#00897B] inline-flex items-center gap-1.5">
+                <RotateCw className="w-3.5 h-3.5" />
+                <span>
+                  Spins Left Today: {spinsLeftToday} / {REWARDS_CONFIG.DAILY_SPIN_LIMIT}
+                </span>
+              </span>
+              <span className={`text-[11px] font-bold ${subText}`}>
+                Rewards: 0, 10, 30, 50, 80 Coins
+              </span>
+            </div>
+
+            <div className="relative flex flex-col items-center pt-1">
               <div
-                className="w-0 h-0 border-l-[10px] border-l-transparent border-r-[10px] border-r-transparent border-t-[16px] border-t-amber-500 -mb-2 z-10 drop-shadow"
+                className="w-0 h-0 border-l-[11px] border-l-transparent border-r-[11px] border-r-transparent border-t-[18px] border-t-amber-500 -mb-2.5 z-10 drop-shadow"
                 aria-hidden="true"
               />
               <div
-                className="w-48 h-48 rounded-full border-4 border-white shadow-xl relative flex items-center justify-center overflow-hidden"
+                className="w-56 h-56 rounded-full border-4 border-white shadow-xl relative flex items-center justify-center overflow-hidden"
                 style={{
                   background: conicGradient,
                   transform: `rotate(${spinAngle}deg)`,
-                  transition: 'transform 2.4s cubic-bezier(0.17, 0.67, 0.24, 1)',
+                  transition: 'transform 2.5s cubic-bezier(0.17, 0.67, 0.24, 1)',
                 }}
               >
                 {SPIN_SEGMENTS.map((seg, idx) => {
-                  const deg = idx * (360 / SPIN_SEGMENTS.length) + 30;
+                  const step = 360 / SPIN_SEGMENTS.length;
+                  const deg = idx * step + step / 2;
                   return (
-                    <span
-                      key={`${seg.label}-${idx}`}
-                      className="absolute text-[10px] font-extrabold text-white drop-shadow"
+                    <div
+                      key={`${seg.coins}-${idx}`}
+                      className="absolute flex flex-col items-center justify-center text-center pointer-events-none"
                       style={{
-                        transform: `rotate(${deg}deg) translateY(-60px)`,
+                        transform: `rotate(${deg}deg) translateY(-68px)`,
                       }}
                     >
-                      {seg.label}
-                    </span>
+                      <span className="text-xs font-black text-white drop-shadow leading-none">
+                        {seg.coins}
+                      </span>
+                      <span className="text-[9px] font-bold text-white/95 drop-shadow leading-tight">
+                        Coins
+                      </span>
+                    </div>
                   );
                 })}
                 <div className="w-12 h-12 rounded-full bg-white text-[#00897B] font-extrabold text-[10px] flex items-center justify-center shadow-inner z-10 border-2 border-teal-100">
@@ -350,16 +523,34 @@ export function MiniTaskHub({
               </div>
             </div>
 
+            <div className="flex flex-wrap justify-center gap-1.5">
+              {SPIN_SEGMENTS.map((seg) => (
+                <span
+                  key={seg.coins}
+                  className="px-2 py-0.5 rounded-full text-[10px] font-extrabold text-white"
+                  style={{ backgroundColor: seg.color }}
+                >
+                  {seg.coins} Coins
+                </span>
+              ))}
+            </div>
+
             {spinResultText && (
-              <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3.5 py-2 text-xs font-extrabold text-emerald-500">
+              <div
+                className={`rounded-xl border px-3.5 py-2 text-xs font-extrabold ${
+                  spinResultCoins === 0
+                    ? 'bg-slate-500/15 border-slate-500/30 text-slate-500 dark:text-slate-300'
+                    : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
                 {spinResultText}
               </div>
             )}
 
             <button
               type="button"
-              disabled={isCoolingDown || busy}
-              onClick={() => void handleRunSpin()}
+              disabled={isCoolingDown || spinLimitReached || vpnBlocked || busy}
+              onClick={handleRunSpin}
               className="w-full max-w-xs min-h-[48px] rounded-2xl bg-[#00897B] hover:bg-[#00695C] disabled:opacity-50 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
             >
               {spinning || submittingTask === 'lucky_spin' ? (
@@ -370,11 +561,18 @@ export function MiniTaskHub({
               <span>
                 {spinning
                   ? 'Spinning...'
+                  : spinLimitReached
+                  ? 'Daily Limit Reached (10/10)'
                   : isCoolingDown
                   ? `Cooldown: ${cooldownLeft}s`
-                  : `Spin Loyalty Wheel (+${REWARDS_CONFIG.COINS_PER_TASK} Coins)`}
+                  : `Spin Now (${spinsLeftToday} left today)`}
               </span>
             </button>
+            {spinLimitReached && (
+              <p className={`text-[11px] font-semibold ${subText}`}>
+                আজকের ১০টি স্পিন শেষ হয়েছে। আগামীকাল আবার নতুন ১০টি স্পিন পাবেন!
+              </p>
+            )}
           </div>
         )}
 
@@ -390,78 +588,139 @@ export function MiniTaskHub({
                   Loyalty Reward (₹0.10 INR)
                 </p>
               </div>
-              <canvas
-                ref={canvasRef}
-                width={320}
-                height={144}
-                onPointerDown={(e) => {
-                  isDrawingRef.current = true;
-                  scratchAtPoint(e.clientX, e.clientY);
-                }}
-                onPointerMove={(e) => {
-                  if (!isDrawingRef.current) return;
-                  scratchAtPoint(e.clientX, e.clientY);
-                }}
-                onPointerUp={() => {
-                  isDrawingRef.current = false;
-                }}
-                onPointerLeave={() => {
-                  isDrawingRef.current = false;
-                }}
-                className={`absolute inset-0 w-full h-full cursor-crosshair ${
-                  scratchRevealed ? 'pointer-events-none opacity-0 transition-opacity duration-300' : ''
-                }`}
-              />
+
+              {scratchAdUnlocked ? (
+                <canvas
+                  ref={canvasRef}
+                  width={320}
+                  height={144}
+                  onPointerDown={(e) => {
+                    isDrawingRef.current = true;
+                    scratchAtPoint(e.clientX, e.clientY);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!isDrawingRef.current) return;
+                    scratchAtPoint(e.clientX, e.clientY);
+                  }}
+                  onPointerUp={() => {
+                    isDrawingRef.current = false;
+                  }}
+                  onPointerLeave={() => {
+                    isDrawingRef.current = false;
+                  }}
+                  className={`absolute inset-0 w-full h-full cursor-crosshair ${
+                    scratchRevealed
+                      ? 'pointer-events-none opacity-0 transition-opacity duration-300'
+                      : ''
+                  }`}
+                />
+              ) : (
+                <div className="absolute inset-0 bg-slate-900/90 text-white flex flex-col items-center justify-center gap-2 p-4">
+                  <div className="w-10 h-10 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-extrabold">Watch Ad to Unlock Scratch</p>
+                    <p className="text-[10px] text-slate-300">
+                      স্ক্র্যাচ করতে আগে একটি ছোট অ্যাড দেখুন
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
-            <p className={`text-xs ${subText}`}>
-              {scratchRevealed
-                ? 'Card revealed! Tap below to credit coins to your wallet.'
-                : `Scratch the card with your finger or mouse (${scratchProgress}% revealed).`}
-            </p>
-
-            <div className="flex items-center gap-2 w-full max-w-xs">
+            {!scratchAdUnlocked ? (
               <button
                 type="button"
-                disabled={!scratchRevealed || scratchClaimedThisRound || isCoolingDown || busy}
-                onClick={async () => {
-                  const ok = await onCompleteTask('scratch_win');
-                  if (ok) {
-                    setScratchClaimedThisRound(true);
-                  }
-                }}
-                className="flex-1 min-h-[46px] rounded-2xl bg-[#00897B] hover:bg-[#00695C] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                disabled={isCoolingDown || vpnBlocked || busy}
+                onClick={() => openAdGate('scratch_unlock')}
+                className="w-full max-w-xs min-h-[48px] rounded-2xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-all shadow-sm"
               >
-                {submittingTask === 'scratch_win' ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Coins className="w-4 h-4 text-amber-300" />
-                )}
+                <Megaphone className="w-4 h-4" />
                 <span>
-                  {scratchClaimedThisRound
-                    ? 'Claimed!'
-                    : isCoolingDown
-                    ? `Wait ${cooldownLeft}s`
-                    : `Claim +${REWARDS_CONFIG.COINS_PER_TASK} Coins`}
+                  {isCoolingDown
+                    ? `Wait ${cooldownLeft}s...`
+                    : 'Watch Ad & Unlock Scratch Card'}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={paintScratchCard}
-                className={`min-h-[46px] px-3.5 rounded-2xl border text-xs font-extrabold cursor-pointer ${
-                  darkMode
-                    ? 'border-slate-700 text-slate-200 hover:bg-slate-800'
-                    : 'border-slate-300 text-slate-700 hover:bg-white'
-                }`}
-              >
-                New Card
-              </button>
-            </div>
+            ) : (
+              <>
+                <p className={`text-xs ${subText}`}>
+                  {scratchRevealed
+                    ? 'Card revealed! Tap below to credit coins to your wallet.'
+                    : `Scratch the card with your finger or mouse (${scratchProgress}% revealed).`}
+                </p>
+
+                <div className="flex items-center gap-2 w-full max-w-xs">
+                  <button
+                    type="button"
+                    disabled={!scratchRevealed || scratchClaimedThisRound || isCoolingDown || vpnBlocked || busy}
+                    onClick={async () => {
+                      const ok = await onCompleteTask('scratch_win');
+                      if (ok) {
+                        setScratchClaimedThisRound(true);
+                      }
+                    }}
+                    className="flex-1 min-h-[46px] rounded-2xl bg-[#00897B] hover:bg-[#00695C] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {submittingTask === 'scratch_win' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Coins className="w-4 h-4 text-amber-300" />
+                    )}
+                    <span>
+                      {scratchClaimedThisRound
+                        ? 'Claimed!'
+                        : isCoolingDown
+                        ? `Wait ${cooldownLeft}s`
+                        : `Claim +${REWARDS_CONFIG.COINS_PER_TASK} Coins`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => paintScratchCard(true)}
+                    className={`min-h-[46px] px-3.5 rounded-2xl border text-xs font-extrabold cursor-pointer ${
+                      darkMode
+                        ? 'border-slate-700 text-slate-200 hover:bg-slate-800'
+                        : 'border-slate-300 text-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    New Card
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         )}
 
         {activeTab === 'read' && (
           <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-extrabold">
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1">
+                <InfinityIcon className="w-3.5 h-3.5" />
+                <span>Unlimited Read &amp; Earn</span>
+              </span>
+              <span className={`inline-flex items-center gap-1 ${subText}`}>
+                <Clock className="w-3.5 h-3.5" />
+                <span>{REWARDS_CONFIG.READ_COOLDOWN_SECONDS}s cooldown between reads</span>
+              </span>
+            </div>
+
+            {readCooldownLeft > 0 && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                  darkMode
+                    ? 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                    : 'bg-sky-50 border-sky-200 text-sky-900'
+                }`}
+              >
+                <span className="text-xs font-bold">
+                  Next Read &amp; Earn unlocks in {readCooldownLeft}s (২০ সেকেন্ড বিরতি)।
+                </span>
+                <span className="text-sm font-mono font-black">{readCooldownLeft}s</span>
+              </div>
+            )}
+
             <div className="flex gap-1.5 overflow-x-auto dk-no-scrollbar pb-1">
               {HEALTH_READ_TASKS.map((art, i) => (
                 <button
@@ -504,16 +763,21 @@ export function MiniTaskHub({
                 {!readCompleted && readTimer === 0 && (
                   <button
                     type="button"
-                    onClick={() => setReadTimer(REWARDS_CONFIG.TASK_COOLDOWN_SECONDS)}
-                    className="w-full min-h-[44px] rounded-2xl bg-[#00897B] hover:bg-[#00695C] text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    disabled={effectiveReadWait > 0 || vpnBlocked || busy}
+                    onClick={() => setReadTimer(REWARDS_CONFIG.READ_TIMER_SECONDS)}
+                    className="w-full min-h-[46px] rounded-2xl bg-[#00897B] hover:bg-[#00695C] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <BookOpen className="w-4 h-4" />
-                    <span>Start {REWARDS_CONFIG.TASK_COOLDOWN_SECONDS}s Reading Timer</span>
+                    <span>
+                      {effectiveReadWait > 0
+                        ? `Wait ${effectiveReadWait}s for Next Read`
+                        : `Start ${REWARDS_CONFIG.READ_TIMER_SECONDS}s Reading Timer`}
+                    </span>
                   </button>
                 )}
 
                 {readTimer > 0 && (
-                  <div className="w-full min-h-[44px] rounded-2xl bg-teal-500/15 border border-teal-500/30 text-teal-500 text-xs font-extrabold flex items-center justify-center gap-2">
+                  <div className="w-full min-h-[46px] rounded-2xl bg-teal-500/15 border border-teal-500/30 text-teal-500 text-xs font-extrabold flex items-center justify-center gap-2">
                     <Clock className="w-4 h-4 animate-pulse" />
                     <span>Keep reading... {readTimer}s left</span>
                   </div>
@@ -522,31 +786,51 @@ export function MiniTaskHub({
                 {readCompleted && (
                   <button
                     type="button"
-                    disabled={isCoolingDown || busy}
-                    onClick={async () => {
-                      const ok = await onCompleteTask('read_earn');
-                      if (ok) {
-                        setReadCompleted(false);
-                        setReadTimer(0);
-                      }
-                    }}
-                    className="w-full min-h-[44px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    disabled={effectiveReadWait > 0 || vpnBlocked || busy}
+                    onClick={() => openAdGate('read_claim')}
+                    className="w-full min-h-[46px] rounded-2xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
                   >
                     {submittingTask === 'read_earn' ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
-                      <CheckCircle2 className="w-4 h-4" />
+                      <Megaphone className="w-4 h-4" />
                     )}
                     <span>
-                      {isCoolingDown
-                        ? `Wait ${cooldownLeft}s...`
-                        : `Complete Read & Collect +${REWARDS_CONFIG.COINS_PER_TASK} Coins`}
+                      {effectiveReadWait > 0
+                        ? `Wait ${effectiveReadWait}s...`
+                        : `Watch Ad & Claim +${REWARDS_CONFIG.COINS_PER_TASK} Coins`}
                     </span>
                   </button>
                 )}
               </div>
             </div>
           </div>
+        )}
+
+        {activeTab === 'install' && (
+          <OffersTaskSection
+            darkMode={darkMode}
+            category="install"
+            user={user}
+            profile={profile}
+            offers={offers}
+            submissions={submissions}
+            vpnBlocked={vpnBlocked}
+            onShowToast={onShowToast}
+          />
+        )}
+
+        {activeTab === 'micro' && (
+          <OffersTaskSection
+            darkMode={darkMode}
+            category="micro_task"
+            user={user}
+            profile={profile}
+            offers={offers}
+            submissions={submissions}
+            vpnBlocked={vpnBlocked}
+            onShowToast={onShowToast}
+          />
         )}
 
         <div
@@ -588,6 +872,17 @@ export function MiniTaskHub({
       </div>
 
       <div id={ADSTERRA_CONFIG.socialBarSlotId} aria-label="Sponsored widget slot" className="min-h-0" />
+
+      <AdGateModal
+        open={adGateOpen}
+        darkMode={darkMode}
+        purpose={adGatePurpose}
+        onCancel={() => {
+          setAdGateOpen(false);
+          setAdGatePurpose(null);
+        }}
+        onComplete={handleAdGateComplete}
+      />
     </div>
   );
 }

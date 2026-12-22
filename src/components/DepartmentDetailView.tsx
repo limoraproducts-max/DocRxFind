@@ -8,9 +8,11 @@ import {
   MapPin,
   Navigation,
   Phone,
+  RefreshCw,
   ShieldCheck,
   Star,
   Ticket,
+  Users,
 } from 'lucide-react';
 import {
   SPECIALIST_DOCTORS,
@@ -24,6 +26,7 @@ import {
   useHyperLocalDoctors,
 } from '../hooks/useHyperLocalDoctors';
 import type { DoctorLiveQueueState } from '../hooks/useLiveQueueSync';
+import { formatRelativeTime, formatTodayDisplayDate, getTodayDateKey } from '../lib/liveDate';
 import { AdBannerSlot } from './AdBannerSlot';
 import { DepartmentIcon } from './DepartmentIcon';
 
@@ -50,10 +53,14 @@ export function DepartmentDetailView({
   const [activeFilter, setActiveFilter] = useState<FilterChip>('nearest');
 
   // Dynamically fetch live clinics & doctors around the EXACT entered village/town/locality/PIN
-  const { liveClinics, loading: loadingLiveClinics } = useHyperLocalDoctors(
-    selectedDistrict,
-    departmentId
-  );
+  const {
+    liveClinics,
+    loading: loadingLiveClinics,
+    lastUpdatedAt,
+    refreshNow,
+  } = useHyperLocalDoctors(selectedDistrict, departmentId);
+  const todayKey = getTodayDateKey();
+  const todayDisplay = formatTodayDisplayDate();
 
   const doctors = useMemo(() => {
     const deptDoctors = SPECIALIST_DOCTORS.filter((d) => d.departmentId === departmentId).map(
@@ -177,12 +184,23 @@ export function DepartmentDetailView({
                 </span>
               </p>
               <p className="text-[11px] font-medium text-slate-500">
-                Real-time local results fetched for your exact locality / PIN code
+                Live for {todayDisplay}
+                {lastUpdatedAt ? ` · Updated ${formatRelativeTime(lastUpdatedAt)}` : ''}
               </p>
             </div>
-            {loadingLiveClinics && (
-              <Loader2 className="w-4 h-4 text-[#00897B] animate-spin shrink-0" />
-            )}
+            <button
+              type="button"
+              onClick={refreshNow}
+              disabled={loadingLiveClinics}
+              className="min-h-[32px] px-2.5 rounded-lg bg-[#E0F2F1] hover:bg-[#B2DFDB] text-[#00695C] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-60"
+            >
+              {loadingLiveClinics ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>Refresh</span>
+            </button>
           </div>
 
           {!loadingLiveClinics && liveClinics.length === 0 ? (
@@ -253,14 +271,18 @@ export function DepartmentDetailView({
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
             {doctors.map((doctor) => {
-              const liveState = queueMap[doctor.id];
-              const liveCurrentToken = liveState?.currentToken ?? doctor.currentToken;
-              const liveNextToken = Math.max(doctor.nextBookingToken, liveCurrentToken + 1);
+              const rawLive = queueMap[doctor.id];
+              const liveState = rawLive && rawLive.dateKey === todayKey ? rawLive : undefined;
+              const liveBookedToday = liveState?.bookedTodayCount ?? 0;
+              const liveCurrentToken = liveState?.currentToken ?? 0;
+              const liveNextToken = liveBookedToday + 1;
               const delayMins = liveState?.delayMins ?? 0;
               const isClosed = liveState?.chamberClosed ?? false;
+              const aheadForNew = Math.max(0, liveNextToken - liveCurrentToken);
               const estWaitMins =
-                Math.max(5, (liveNextToken - liveCurrentToken) * doctor.avgMinsPerPatient) +
-                delayMins;
+                (liveBookedToday === 0 && liveCurrentToken === 0
+                  ? 0
+                  : aheadForNew * doctor.avgMinsPerPatient) + delayMins;
               const isFeatured = doctor.rating >= 4.9;
               const alreadyBooked = bookedDoctorIds.includes(doctor.id);
               const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${doctor.lat},${doctor.lng}`;
@@ -367,14 +389,27 @@ export function DepartmentDetailView({
                       </div>
                     ) : (
                       <div className="space-y-1.5">
-                        <div className="rounded-xl bg-[#E0F2F1]/60 border border-[#B2DFDB] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-extrabold text-[#00695C] inline-flex items-center gap-1.5 tabular-nums">
-                            <Ticket className="w-4 h-4 shrink-0" aria-hidden="true" />
-                            Current Token: #{liveCurrentToken} • Est. wait {estWaitMins} mins
-                          </span>
-                          <span className="text-[11px] font-bold text-slate-700 font-mono tabular-nums">
-                            Next: #{liveNextToken}
-                          </span>
+                        <div className="rounded-xl bg-[#E0F2F1]/60 border border-[#B2DFDB] px-3.5 py-2.5 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold text-[#00695C] inline-flex items-center gap-1.5 tabular-nums">
+                              <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              {liveBookedToday} {liveBookedToday === 1 ? 'patient' : 'patients'} booked today
+                            </span>
+                            <span className="text-[11px] font-bold text-emerald-700 inline-flex items-center gap-1">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                              <span>{liveState?.updatedAt ? formatRelativeTime(liveState.updatedAt) : 'Live today'}</span>
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-700 font-mono tabular-nums">
+                            <span className="inline-flex items-center gap-1">
+                              <Ticket className="w-3.5 h-3.5 text-[#00897B]" aria-hidden="true" />
+                              {liveCurrentToken > 0 ? `Now Serving: #${liveCurrentToken}` : 'Queue opens shortly'}
+                            </span>
+                            <span>
+                              Next: #{liveNextToken}
+                              {estWaitMins > 0 ? ` · ~${estWaitMins}m wait` : ''}
+                            </span>
+                          </div>
                         </div>
                         {delayMins > 0 && (
                           <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 flex items-center gap-1.5 text-[11px] font-bold text-amber-900">

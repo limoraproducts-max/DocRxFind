@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   MEDICAL_DEPARTMENTS,
+  SPECIALIST_DOCTORS,
   type DepartmentSlug,
 } from '../data/doctorsKhojData';
 import { useBengaliVoiceSearch } from '../hooks/useBengaliVoiceSearch';
@@ -18,12 +19,14 @@ import { matchDepartmentsByQuery } from '../lib/bengaliSearchMatcher';
 import { DepartmentIcon } from './DepartmentIcon';
 
 interface AllDepartmentsViewProps {
+  liveByDepartment?: Record<string, number>;
   onBack: () => void;
   onSelectDepartment: (deptId: DepartmentSlug) => void;
   onOpenSwasthyaSathi: () => void;
 }
 
 export function AllDepartmentsView({
+  liveByDepartment = {},
   onBack,
   onSelectDepartment,
   onOpenSwasthyaSathi,
@@ -153,7 +156,10 @@ export function AllDepartmentsView({
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {filtered.map((dept) => (
+          {filtered.map((dept) => {
+            const bookedToday = liveByDepartment[dept.id] ?? 0;
+            const docCount = SPECIALIST_DOCTORS.filter((d) => d.departmentId === dept.id).length;
+            return (
             <button
               key={dept.id}
               type="button"
@@ -167,7 +173,7 @@ export function AllDepartmentsView({
                     {dept.nameEn}
                   </h2>
                   <span className="text-[11px] font-bold text-emerald-700 font-mono tabular-nums shrink-0">
-                    {dept.onlineCount} live
+                    {bookedToday > 0 ? `${bookedToday} today` : `${docCount} drs`}
                   </span>
                 </div>
                 <p className="text-xs font-bold text-[#00897B] truncate">{dept.nameBn}</p>
@@ -176,7 +182,8 @@ export function AllDepartmentsView({
               </div>
               <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
             </button>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>

@@ -1170,8 +1170,10 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
   const targetCategory: ProviderCategory =
     rawTargetCategory === 'hospital' ? 'hospital' : 'doctor';
 
+  const noCache = req.query.nocache === '1' || req.query.nocache === 'true';
   const cacheKey = `${coords.lat.toFixed(2)},${coords.lng.toFixed(2)}:${targetCategory}:${department || 'all'}`;
-  const cached = getCached(nearbyCache, cacheKey);
+  const cached = noCache ? null : getCached(nearbyCache, cacheKey);
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   if (cached) {
     const recalculated = cached
       .map((p) => ({
@@ -1179,7 +1181,7 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
         distanceKm: haversineDistanceKm(coords.lat, coords.lng, p.coordinates.lat, p.coordinates.lng),
       }))
       .sort((a, b) => (a.distanceKm ?? 9999) - (b.distanceKm ?? 9999));
-    res.json({ providers: recalculated, source: 'live-location' });
+    res.json({ providers: recalculated, source: 'live-location', fetchedAt: new Date().toISOString() });
     return;
   }
 
@@ -1345,9 +1347,9 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
   deduped.sort((a, b) => (a.distanceKm ?? 9999) - (b.distanceKm ?? 9999));
 
   if (deduped.length > 0) {
-    setCached(nearbyCache, cacheKey, deduped, 5 * 60 * 1000);
+    setCached(nearbyCache, cacheKey, deduped, 60 * 1000);
   }
 
-  res.json({ providers: deduped, source: 'live-location' });
+  res.json({ providers: deduped, source: 'live-location', fetchedAt: new Date().toISOString() });
 });
 

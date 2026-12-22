@@ -150,7 +150,6 @@ export function BloodOxygenHubView({
         {tab === 'blood_banks' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
             {WEST_BENGAL_BLOOD_BANKS.map((bank) => {
-              const units = bank.stock[bloodGroup];
               const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${bank.lat},${bank.lng}`;
               return (
                 <article
@@ -176,11 +175,11 @@ export function BloodOxygenHubView({
                     </div>
 
                     <div className="text-right shrink-0">
-                      <p className="text-[10px] font-bold text-slate-500">{bloodGroup} Stock</p>
-                      <p className="text-xl font-extrabold text-[#E53935] font-mono tabular-nums">
-                        {units}
+                      <p className="text-[10px] font-bold text-slate-500">{bloodGroup} Live Stock</p>
+                      <p className="text-xs font-extrabold text-[#E53935] mt-0.5">
+                        Call to confirm
                       </p>
-                      <p className="text-[10px] font-bold text-emerald-700">Units Ready</p>
+                      <p className="text-[10px] font-bold text-emerald-700">কল করে জানুন</p>
                     </div>
                   </div>
 

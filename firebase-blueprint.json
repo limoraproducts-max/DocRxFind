@@ -213,10 +213,25 @@
           "type": "number",
           "description": "Consecutive daily check-in count."
         },
+        "dailySpinDate": {
+          "type": "string",
+          "description": "Last Lucky Spin date in YYYY-MM-DD format for 10 spins/day limit.",
+          "minLength": 0,
+          "maxLength": 10,
+          "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"
+        },
+        "dailySpinCount": {
+          "type": "number",
+          "description": "Number of Lucky Spins used on dailySpinDate (0 to 10)."
+        },
+        "referralCount": {
+          "type": "number",
+          "description": "Verified friend referral count (at least 1 required to withdraw)."
+        },
         "lastTaskAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp of the last completed task for 15-second cooldown enforcement."
+          "description": "Server timestamp of the last completed task for cooldown enforcement."
         },
         "createdAt": {
           "type": "string",
@@ -327,6 +342,119 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "OfferTask": {
+      "title": "OfferTask",
+      "description": "Admin-managed App Install (install) or Micro-Task (micro_task) offer with strict 60% admin profit / 40% user payout split.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "steps": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "category": { "type": "string", "enum": ["install", "micro_task"] },
+        "advertiserPayoutInr": { "type": "number" },
+        "userRewardInr": { "type": "number" },
+        "adminProfitInr": { "type": "number" },
+        "trackingUrl": { "type": "string", "minLength": 8, "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "description",
+        "steps",
+        "category",
+        "advertiserPayoutInr",
+        "userRewardInr",
+        "adminProfitInr",
+        "trackingUrl",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OfferSubmission": {
+      "title": "OfferSubmission",
+      "description": "Pending user completion claim for an Install & Earn app or Mini Task, awaiting admin verification before crediting the 40% user share.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "offerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "offerTitle": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["install", "micro_task"] },
+        "advertiserPayoutInr": { "type": "number" },
+        "userRewardInr": { "type": "number" },
+        "adminProfitInr": { "type": "number" },
+        "proofNote": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] },
+        "adminNote": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "userEmail",
+        "userName",
+        "offerId",
+        "offerTitle",
+        "category",
+        "advertiserPayoutInr",
+        "userRewardInr",
+        "adminProfitInr",
+        "proofNote",
+        "status",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "One-time immutable referral attribution record preventing self-referrals and duplicate claims.",
+      "type": "object",
+      "properties": {
+        "referredUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referrerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referredEmail": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["referredUid", "referrerUid", "referredEmail", "createdAt"]
+    },
+    "DoctorLiveStat": {
+      "title": "DoctorLiveStat",
+      "description": "Non-PII real-time daily aggregate counter and chamber queue state keyed by IST date and doctor ID ({YYYY-MM-DD}__{doctorId}). Automatically starts fresh each calendar day so stale data never appears.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "doctorId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "departmentId": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "locationKey": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9\\-]+$" },
+        "locationLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bookedTodayCount": { "type": "number" },
+        "currentToken": { "type": "number" },
+        "delayMins": { "type": "number" },
+        "chamberClosed": { "type": "boolean" },
+        "statusMessageEn": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "statusMessageBn": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "dateKey",
+        "doctorId",
+        "departmentId",
+        "locationKey",
+        "locationLabel",
+        "bookedTodayCount",
+        "currentToken",
+        "delayMins",
+        "chamberClosed",
+        "statusMessageEn",
+        "statusMessageBn",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -346,13 +474,37 @@
       "schema": {
         "$ref": "#/entities/RewardProfile"
       },
-      "description": "Private Rewards & Loyalty wallet profiles isolated to owner (and verified admin for payout review/refund)."
+      "description": "Private Rewards & Loyalty wallet profiles isolated to owner (and verified admin for payout review/refund/offer credits)."
     },
     "/withdrawal_requests/{requestId}": {
       "schema": {
         "$ref": "#/entities/WithdrawalRequest"
       },
-      "description": "Manual payout queue created atomically with wallet deduction; readable by owner and verified admin, updatable only by verified admin."
+      "description": "Manual payout queue created atomically with wallet deduction (requires >= ₹100 and >= 1 verified referral)."
+    },
+    "/offer_tasks/{offerId}": {
+      "schema": {
+        "$ref": "#/entities/OfferTask"
+      },
+      "description": "Admin-managed App Install and Micro-Task offers with enforced 60/40 revenue split."
+    },
+    "/offer_submissions/{submissionId}": {
+      "schema": {
+        "$ref": "#/entities/OfferSubmission"
+      },
+      "description": "User completion claims for Install & Earn and Mini Tasks; approved atomically by admin."
+    },
+    "/referrals/{referredUid}": {
+      "schema": {
+        "$ref": "#/entities/Referral"
+      },
+      "description": "Immutable one-time referral attribution ledger incrementing the referrer referralCount atomically."
+    },
+    "/doctor_live_stats/{statId}": {
+      "schema": {
+        "$ref": "#/entities/DoctorLiveStat"
+      },
+      "description": "Public non-PII live daily doctor booking counts and chamber queue state keyed by IST date and doctor ID."
     }
   }
 }
