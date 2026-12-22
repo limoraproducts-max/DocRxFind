@@ -3,6 +3,8 @@ import type { HealthcareProvider, ProviderCategory } from '../types/healthcare';
 
 export interface LocationSuggestion {
   id: string;
+  placeId?: string;
+  source?: 'google' | 'photon' | 'pin' | 'coords' | 'ai' | 'local';
   label: string;
   shortLabel: string;
   area?: string;
@@ -10,6 +12,144 @@ export interface LocationSuggestion {
   state?: string;
   country?: string;
   coordinates: { lat: number; lng: number };
+}
+
+export function dispatchGmpQuotaExceeded(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  }
+}
+
+export function parseDirectCoordsOrMapsLink(raw: string): { lat: number; lng: number } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const isValid = (lat: number, lng: number) =>
+    Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+
+  const plain = trimmed.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (plain) {
+    const lat = Number(plain[1]);
+    const lng = Number(plain[2]);
+    if (isValid(lat, lng)) return { lat, lng };
+  }
+
+  const patterns = [
+    /@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/,
+    /[?&](?:q|query|ll|center)=(-?\d{1,2}\.\d+)(?:%2C|,)\s*(-?\d{1,3}\.\d+)/i,
+    /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,
+  ];
+  for (const re of patterns) {
+    const m = trimmed.match(re);
+    if (m) {
+      const lat = Number(m[1]);
+      const lng = Number(m[2]);
+      if (isValid(lat, lng)) return { lat, lng };
+    }
+  }
+  return null;
+}
+
+export async function resolveGooglePlaceDetails(
+  placeId: string,
+  sessionToken?: string
+): Promise<LocationSuggestion | null> {
+  const { signal, cleanup } = combineSignals(undefined, 6500);
+  try {
+    const params = new URLSearchParams({ placeId });
+    if (sessionToken) params.set('sessionToken', sessionToken);
+    const res = await fetch(`/api/location/place-details?${params.toString()}`, { signal });
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) return null;
+    const data = (await res.json()) as {
+      place?: LocationSuggestion | null;
+      quotaExceeded?: boolean;
+    };
+    if (data.quotaExceeded) {
+      dispatchGmpQuotaExceeded();
+    }
+    if (!res.ok || !data.place) return null;
+    return data.place;
+  } catch {
+    return null;
+  } finally {
+    cleanup();
+  }
+}
+
+export async function fetchApproxIpLocation(): Promise<{
+  label: string;
+  shortLabel: string;
+  lat: number;
+  lng: number;
+} | null> {
+  // 1. Try server-side IP lookup using the real client x-forwarded-for IP
+  try {
+    const { signal, cleanup } = combineSignals(undefined, 4500);
+    try {
+      const res = await fetch('/api/location/ip-approx', { signal, cache: 'no-store' });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const data = (await res.json()) as {
+          found?: boolean;
+          label?: string;
+          shortLabel?: string;
+          coordinates?: { lat: number; lng: number };
+        };
+        if (
+          data.found &&
+          data.coordinates &&
+          Number.isFinite(data.coordinates.lat) &&
+          Number.isFinite(data.coordinates.lng)
+        ) {
+          return {
+            label: data.label || data.shortLabel || 'Approximate Area',
+            shortLabel: data.shortLabel || data.label || 'Approximate Area',
+            lat: data.coordinates.lat,
+            lng: data.coordinates.lng,
+          };
+        }
+      }
+    } finally {
+      cleanup();
+    }
+  } catch {
+    // Fall through to browser CORS IP fallback
+  }
+
+  // 2. Direct browser IP lookup fallback (works in static WebViews / local dev)
+  try {
+    const { signal, cleanup } = combineSignals(undefined, 4500);
+    try {
+      const res = await fetch('https://ipwho.is/', { signal });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          success?: boolean;
+          city?: string;
+          region?: string;
+          postal?: string;
+          country?: string;
+          latitude?: number;
+          longitude?: number;
+        };
+        if (data.success && Number.isFinite(data.latitude) && Number.isFinite(data.longitude)) {
+          const shortParts = [data.city, data.region].filter(Boolean);
+          const fullParts = [data.city, data.region, data.postal, data.country].filter(Boolean);
+          return {
+            shortLabel: shortParts.join(', ') || data.country || 'Approximate Area',
+            label: fullParts.join(', ') || data.country || 'Approximate Area',
+            lat: data.latitude!,
+            lng: data.longitude!,
+          };
+        }
+      }
+    } finally {
+      cleanup();
+    }
+  } catch {
+    // Return null cleanly
+  }
+  return null;
 }
 
 interface PhotonFeature {
@@ -245,14 +385,34 @@ async function fetchIndiaPostDirect(
 
 async function fetchServerSearch(
   query: string,
-  parentSignal?: AbortSignal
+  options?: {
+    signal?: AbortSignal;
+    lat?: number;
+    lng?: number;
+    sessionToken?: string;
+  }
 ): Promise<LocationSuggestion[]> {
-  const { signal, cleanup } = combineSignals(parentSignal, 6500);
+  const { signal, cleanup } = combineSignals(options?.signal, 7000);
   try {
-    const res = await fetch(`/api/location/search?q=${encodeURIComponent(query)}`, { signal });
+    const params = new URLSearchParams({ q: query });
+    if (typeof options?.lat === 'number' && typeof options?.lng === 'number') {
+      params.set('lat', String(options.lat));
+      params.set('lng', String(options.lng));
+    }
+    if (options?.sessionToken) {
+      params.set('sessionToken', options.sessionToken);
+    }
+    const res = await fetch(`/api/location/search?${params.toString()}`, { signal });
     const ct = res.headers.get('content-type') || '';
-    if (!res.ok || !ct.includes('application/json')) return [];
-    const data = (await res.json()) as { results?: LocationSuggestion[] };
+    if (!ct.includes('application/json')) return [];
+    const data = (await res.json()) as {
+      results?: LocationSuggestion[];
+      quotaExceeded?: boolean;
+    };
+    if (data.quotaExceeded) {
+      dispatchGmpQuotaExceeded();
+    }
+    if (!res.ok) return [];
     return Array.isArray(data.results) ? data.results : [];
   } catch {
     return [];
@@ -353,24 +513,59 @@ function getLocalFallbackMatches(
 }
 
 /**
- * Multi-source worldwide location & PIN/ZIP search:
- * 1. Photon Komoot API (CORS-safe, fast on mobile browsers & APK WebViews)
- * 2. India Post API (when 6-digit Indian PIN code detected, e.g. 711302)
- * 3. Backend /api/location/search (Google Maps / Photon / Nominatim / India Post / Gemini)
- * 4. Gemini AI /api/ai/resolve-location fallback
- * 5. Local curated/PIN-prefix fallback when resolveOnSubmit=true
+ * Multi-source Indian hyper-local & worldwide location search:
+ * 0. Raw "lat, lng" or shared Google Maps link pasted directly
+ * 1. Backend /api/location/search (Google Maps Places API (New) Autocomplete first -> basti, para, gali, village, landmark, PIN)
+ * 2. Photon Komoot API + India Post PIN fallback
+ * 3. Gemini AI /api/ai/resolve-location fallback
+ * 4. Local curated/PIN-prefix fallback when resolveOnSubmit=true
  */
 export async function searchLocationsMultiSource(
   rawQuery: string,
-  options?: { signal?: AbortSignal; resolveOnSubmit?: boolean }
+  options?: {
+    signal?: AbortSignal;
+    resolveOnSubmit?: boolean;
+    lat?: number;
+    lng?: number;
+    sessionToken?: string;
+  }
 ): Promise<LocationSuggestion[]> {
   const q = rawQuery.trim();
   if (q.length < 2) return [];
   const signal = options?.signal;
+
+  // Step 0: Direct coordinates or Google Maps shared link
+  const parsedCoords = parseDirectCoordsOrMapsLink(q);
+  if (parsedCoords) {
+    const rev = await reverseGeocodeMultiSource(parsedCoords.lat, parsedCoords.lng);
+    const label = rev?.label || `${parsedCoords.lat.toFixed(5)}, ${parsedCoords.lng.toFixed(5)}`;
+    const shortLabel = rev?.shortLabel || label;
+    return [
+      {
+        id: `coords-${parsedCoords.lat.toFixed(5)}-${parsedCoords.lng.toFixed(5)}`,
+        source: 'coords',
+        label,
+        shortLabel,
+        coordinates: parsedCoords,
+      },
+    ];
+  }
+
+  // Step 1: Google-first backend search (Places API (New) Autocomplete with session token & India bias)
+  const serverResults = await fetchServerSearch(q, {
+    signal,
+    lat: options?.lat,
+    lng: options?.lng,
+    sessionToken: options?.sessionToken,
+  });
+  if (signal?.aborted) return [];
+  if (serverResults.length > 0) {
+    return serverResults;
+  }
+
+  // Step 2: Client-side fallback (Photon Komoot + India Post when 6-digit PIN detected)
   const pinMatch = q.match(/\b(\d{6})\b/);
   const pin = pinMatch?.[1];
-
-  // Step 1: Parallel direct CORS calls to Photon Komoot + India Post (when PIN detected)
   const [photonPrimary, indiaPostOffices] = await Promise.all([
     fetchPhotonDirect(q, 7, signal),
     pin ? fetchIndiaPostDirect(pin, signal) : Promise.resolve([]),
@@ -380,7 +575,6 @@ export async function searchLocationsMultiSource(
 
   let coordinateResults = photonPrimary;
 
-  // If India Post returned villages/post offices and Photon didn't match the raw PIN, resolve coordinates for the Post Office / District via Photon
   if (coordinateResults.length === 0 && indiaPostOffices.length > 0) {
     const first = indiaPostOffices[0];
     const searchStr = [first.Name, first.District, first.State, 'India'].filter(Boolean).join(', ');
@@ -396,7 +590,6 @@ export async function searchLocationsMultiSource(
 
   if (signal?.aborted) return [];
 
-  // Merge India Post post office/village names with resolved coordinates
   if (indiaPostOffices.length > 0 && coordinateResults.length > 0 && pin) {
     const baseCoords = coordinateResults[0].coordinates;
     const pinEntries: LocationSuggestion[] = indiaPostOffices.slice(0, 4).map((po, i) => {
@@ -409,6 +602,7 @@ export async function searchLocationsMultiSource(
         .join(', ');
       return {
         id: `pin-${pin}-${i}`,
+        source: 'pin',
         label,
         shortLabel,
         area: name,
@@ -422,14 +616,7 @@ export async function searchLocationsMultiSource(
   }
 
   if (coordinateResults.length > 0) {
-    return coordinateResults;
-  }
-
-  // Step 2: Backend /api/location/search (includes Nominatim + India Post + Gemini fallback)
-  const serverResults = await fetchServerSearch(q, signal);
-  if (signal?.aborted) return [];
-  if (serverResults.length > 0) {
-    return serverResults;
+    return coordinateResults.map((item) => ({ ...item, source: 'photon' as const }));
   }
 
   // Step 3: Dedicated Gemini AI fallback
@@ -440,19 +627,20 @@ export async function searchLocationsMultiSource(
   const aiResults = await fetchGeminiLocationFallback(aiQuery, signal);
   if (signal?.aborted) return [];
   if (aiResults.length > 0) {
-    return aiResults;
+    return aiResults.map((item) => ({ ...item, source: 'ai' as const }));
   }
 
-  // Step 4: Local/PIN-prefix fallback (guarantees user tap on "Set" never fails)
+  // Step 4: Local/PIN-prefix fallback
   const localMatches = getLocalFallbackMatches(q, indiaPostOffices, pin);
   if (localMatches.length > 0) {
-    return localMatches;
+    return localMatches.map((item) => ({ ...item, source: 'local' as const }));
   }
 
   if (options?.resolveOnSubmit) {
     return [
       {
         id: `custom-${Date.now()}`,
+        source: 'local',
         label: q,
         shortLabel: q,
         coordinates: { lat: 22.5726, lng: 88.3639 },
@@ -464,13 +652,46 @@ export async function searchLocationsMultiSource(
 }
 
 /**
- * Multi-source reverse geocode for GPS coordinates (Photon Komoot first, then /api/location/reverse)
+ * Multi-source reverse geocode for GPS coordinates (Google Geocoding via backend first for exact Indian basti/para/landmark names, then Photon fallback)
  */
 export async function reverseGeocodeMultiSource(
   lat: number,
   lng: number
 ): Promise<{ label: string; shortLabel: string } | null> {
-  // 1. Direct CORS Photon reverse
+  // 1. Backend /api/location/reverse (Google Geocoding API with ADDRESS_DESCRIPTORS -> crisp basti/para/landmark label)
+  try {
+    const { signal, cleanup } = combineSignals(undefined, 6500);
+    try {
+      const res = await fetch(
+        `/api/location/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`,
+        { signal }
+      );
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const data = (await res.json()) as {
+          label?: string;
+          shortLabel?: string;
+          quotaExceeded?: boolean;
+          source?: string;
+        };
+        if (data.quotaExceeded) {
+          dispatchGmpQuotaExceeded();
+        }
+        if (res.ok && data.source !== 'coords' && (data.shortLabel || data.label)) {
+          return {
+            label: data.label || data.shortLabel || '',
+            shortLabel: data.shortLabel || data.label || '',
+          };
+        }
+      }
+    } finally {
+      cleanup();
+    }
+  } catch {
+    // Fall through to Photon direct reverse
+  }
+
+  // 2. Direct CORS Photon reverse fallback
   const { signal, cleanup } = combineSignals(undefined, 4500);
   try {
     const res = await fetch(
@@ -488,28 +709,9 @@ export async function reverseGeocodeMultiSource(
       }
     }
   } catch {
-    // Fall through to backend
+    // Return null cleanly
   } finally {
     cleanup();
-  }
-
-  // 2. Backend /api/location/reverse fallback
-  try {
-    const res = await fetch(
-      `/api/location/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
-    );
-    const ct = res.headers.get('content-type') || '';
-    if (res.ok && ct.includes('application/json')) {
-      const data = (await res.json()) as { label?: string; shortLabel?: string };
-      if (data.shortLabel || data.label) {
-        return {
-          label: data.label || data.shortLabel || '',
-          shortLabel: data.shortLabel || data.label || '',
-        };
-      }
-    }
-  } catch {
-    // Return null so caller falls back to nearest preset
   }
 
   return null;
@@ -541,6 +743,8 @@ export async function fetchPhotonNearbyClient(
     { keyword: 'hospital', tag: 'amenity:hospital', category: 'hospital', labelEn: 'Hospital & Emergency Care', labelBn: 'হাসপাতাল ও জরুরি চিকিৎসা' },
     { keyword: 'clinic', tag: 'amenity:clinic', category: 'doctor', labelEn: 'Local Doctor & Clinic', labelBn: 'স্থানীয় ডাক্তার ও ক্লিনিক' },
     { keyword: 'doctor', tag: 'amenity:doctors', category: 'doctor', labelEn: 'Doctor Chamber', labelBn: 'ডাক্তার চেম্বার' },
+    { keyword: 'diagnostic', tag: '', category: 'diagnostic', labelEn: 'Diagnostic & Pathology Lab', labelBn: 'ডায়াগনস্টিক ও প্যাথলজি ল্যাব' },
+    { keyword: 'blood bank', tag: '', category: 'blood_bank', labelEn: 'Blood Bank & Transfusion Center', labelBn: 'ব্লাড ব্যাংক' },
     { keyword: 'pharmacy', tag: 'amenity:pharmacy', category: 'pharmacy', labelEn: 'Pharmacy & Medical Store', labelBn: 'ফার্মেসি ও ওষুধের দোকান' },
   ];
 
@@ -550,7 +754,7 @@ export async function fetchPhotonNearbyClient(
       try {
         const url = new URL('https://photon.komoot.io/api/');
         url.searchParams.set('q', qItem.keyword);
-        url.searchParams.set('osm_tag', qItem.tag);
+        if (qItem.tag) url.searchParams.set('osm_tag', qItem.tag);
         url.searchParams.set('bbox', bbox);
         url.searchParams.set('lat', lat.toFixed(5));
         url.searchParams.set('lon', lng.toFixed(5));

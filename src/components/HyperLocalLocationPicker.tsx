@@ -15,9 +15,17 @@ import {
   type DistrictOption,
 } from '../data/doctorsKhojData';
 import {
+  resolveGooglePlaceDetails,
   searchLocationsMultiSource,
   type LocationSuggestion,
 } from '../lib/locationSearch';
+
+function makeSessionToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `st-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
 
 const GLOBAL_POPULAR_LOCALITIES: DistrictOption[] = [
   { id: 'gl-islampur', nameEn: 'Islampur, Uttar Dinajpur', nameBn: 'ইসলামপুর', fullLabel: 'Islampur, Uttar Dinajpur, West Bengal, India', lat: 26.2651, lng: 88.1897, isCustom: true },
@@ -49,7 +57,9 @@ export function HyperLocalLocationPicker({
   const [searching, setSearching] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [suggestions, setSuggestions] = useState<LocationSuggestion[]>([]);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const sessionTokenRef = useRef<string>(makeSessionToken());
 
   useEffect(() => {
     if (open) {
@@ -57,7 +67,7 @@ export function HyperLocalLocationPicker({
     }
   }, [open]);
 
-  // Debounced multi-source hyper-local & worldwide autocomplete (Photon + India Post PIN + Backend + Gemini AI)
+  // Debounced Google Places (New) + India Post PIN + fallback hyper-local autocomplete
   useEffect(() => {
     const trimmed = query.trim();
     if (!open || trimmed.length < 2) {
@@ -73,6 +83,9 @@ export function HyperLocalLocationPicker({
         const results = await searchLocationsMultiSource(trimmed, {
           signal: controller.signal,
           resolveOnSubmit: false,
+          lat: selectedLocation.lat,
+          lng: selectedLocation.lng,
+          sessionToken: sessionTokenRef.current,
         });
         if (!controller.signal.aborted) {
           setSuggestions(results);
@@ -84,23 +97,41 @@ export function HyperLocalLocationPicker({
           setSearching(false);
         }
       }
-    }, 280);
+    }, 260);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, open]);
+  }, [query, open, selectedLocation.lat, selectedLocation.lng]);
 
-  const handleApplySuggestion = (item: LocationSuggestion) => {
-    const primaryName = item.shortLabel || item.label.split(',')[0].trim();
+  const handleApplySuggestion = async (item: LocationSuggestion) => {
+    let resolved = item;
+    if (item.source === 'google' && item.placeId) {
+      setResolvingId(item.id);
+      try {
+        const details = await resolveGooglePlaceDetails(item.placeId, sessionTokenRef.current);
+        if (details) {
+          resolved = details;
+        } else if (item.coordinates.lat === 0 && item.coordinates.lng === 0) {
+          // Safe fallback: leave unchanged only if coordinates truly missing
+          return;
+        }
+      } finally {
+        setResolvingId(null);
+      }
+      // Close autocomplete session and rotate token for next search
+      sessionTokenRef.current = makeSessionToken();
+    }
+
+    const primaryName = resolved.shortLabel || resolved.label.split(',')[0].trim();
     onSelectLocation({
-      id: `loc-${item.id}`,
+      id: `loc-${resolved.id}`,
       nameEn: primaryName,
       nameBn: primaryName,
-      fullLabel: item.label,
-      lat: item.coordinates.lat,
-      lng: item.coordinates.lng,
+      fullLabel: resolved.label,
+      lat: resolved.coordinates.lat,
+      lng: resolved.coordinates.lng,
       isCustom: true,
     });
     setQuery('');
@@ -114,7 +145,7 @@ export function HyperLocalLocationPicker({
     if (trimmed.length < 2 || submitting) return;
 
     if (suggestions.length > 0) {
-      handleApplySuggestion(suggestions[0]);
+      await handleApplySuggestion(suggestions[0]);
       return;
     }
 
@@ -122,9 +153,12 @@ export function HyperLocalLocationPicker({
     try {
       const results = await searchLocationsMultiSource(trimmed, {
         resolveOnSubmit: true,
+        lat: selectedLocation.lat,
+        lng: selectedLocation.lng,
+        sessionToken: sessionTokenRef.current,
       });
       if (results.length > 0) {
-        handleApplySuggestion(results[0]);
+        await handleApplySuggestion(results[0]);
       }
     } finally {
       setSubmitting(false);
@@ -185,10 +219,10 @@ export function HyperLocalLocationPicker({
             <div>
               <p className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
                 <Globe className="w-3.5 h-3.5 text-[#00897B]" aria-hidden="true" />
-                <span>Search Any Village, Town, Locality, Street or PIN/ZIP Worldwide</span>
+                <span>Search Any Basti, Para, Village, Street, PIN or Paste Maps Link</span>
               </p>
               <p className="text-[11px] font-semibold text-[#00897B]">
-                যেকোনো গ্রাম, শহর, পাড়া, রাস্তা বা পিন/জিপ কোড লিখুন (যেমন: Islampur, 711314, London)
+                ভারতের যেকোনো বস্তি, পাড়া, গ্রাম, গলি, ল্যান্ডমার্ক, পিন কোড লিখুন বা Google Maps লিঙ্ক পেস্ট করুন
               </p>
             </div>
             <button
@@ -227,7 +261,7 @@ export function HyperLocalLocationPicker({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Type village, town, street, PIN/ZIP or city (e.g. Islampur, Dhaka, 10001)..."
+                placeholder="Type basti, para, village, gali, PIN or paste Google Maps link..."
                 className="w-full min-h-[42px] pl-9 pr-14 rounded-xl bg-[#F5F7F8] border border-[#E2E8F0] focus:border-[#00897B] text-xs font-semibold text-slate-900 focus:outline-none"
               />
               {searching ? (
@@ -260,24 +294,34 @@ export function HyperLocalLocationPicker({
           {suggestions.length > 0 && (
             <div className="space-y-1 max-h-56 overflow-y-auto">
               <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
-                Matching Areas, Towns, PIN/ZIP &amp; Global Places
+                Matching Bastis, Paras, Villages, Landmarks &amp; PIN Codes
               </p>
-              {suggestions.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleApplySuggestion(item)}
-                  className="w-full min-h-[44px] px-3 py-2 rounded-xl hover:bg-[#E0F2F1] text-left flex items-start gap-2 transition-colors cursor-pointer"
-                >
-                  <MapPin className="w-4 h-4 text-[#00897B] shrink-0 mt-0.5" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-extrabold text-slate-900 truncate">
-                      {item.shortLabel}
-                    </p>
-                    <p className="text-[11px] text-slate-500 line-clamp-1">{item.label}</p>
-                  </div>
-                </button>
-              ))}
+              {suggestions.map((item) => {
+                const isResolving = resolvingId === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={resolvingId !== null}
+                    onClick={() => {
+                      void handleApplySuggestion(item);
+                    }}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl hover:bg-[#E0F2F1] disabled:opacity-70 text-left flex items-start gap-2 transition-colors cursor-pointer"
+                  >
+                    {isResolving ? (
+                      <Loader2 className="w-4 h-4 text-[#00897B] animate-spin shrink-0 mt-0.5" />
+                    ) : (
+                      <MapPin className="w-4 h-4 text-[#00897B] shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-slate-900 truncate">
+                        {item.shortLabel}
+                      </p>
+                      <p className="text-[11px] text-slate-500 line-clamp-1">{item.label}</p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
 

@@ -1,5 +1,6 @@
+import net from 'node:net';
 import { GoogleGenAI } from '@google/genai';
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { inferHospitalOwnership } from '../../src/data/hospitalCostGuide.ts';
 import type {
   DepartmentId,
@@ -10,6 +11,13 @@ import type {
 } from '../../src/types/healthcare.ts';
 
 const USER_AGENT = 'DocRxFindHealthcareApp/1.0 (+https://docrxfind.app)';
+const GMP_SOLUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
+const GMP_PLACES_AUTOCOMPLETE_FIELD_MASK =
+  'suggestions.placePrediction.placeId,suggestions.placePrediction.text.text,suggestions.placePrediction.structuredFormat,suggestions.placePrediction.types,suggestions.placePrediction.distanceMeters';
+const GMP_PLACE_DETAILS_FIELD_MASK =
+  'id,displayName,formattedAddress,shortFormattedAddress,location,addressComponents';
+const GMP_NEARBY_FIELD_MASK =
+  'places.id,places.displayName,places.formattedAddress,places.shortFormattedAddress,places.location,places.types,places.primaryType,places.googleMapsUri,places.nationalPhoneNumber,places.regularOpeningHours,places.rating,places.userRatingCount,places.businessStatus';
 
 function getGeminiLocationClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -26,6 +34,113 @@ function getServerMapsKey(): string {
     process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
     ''
   );
+}
+
+function gmpHeaders(mapsKey: string, fieldMask?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Goog-Api-Key': mapsKey,
+    'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
+  };
+  if (fieldMask) {
+    headers['X-Goog-FieldMask'] = fieldMask;
+  }
+  return headers;
+}
+
+function isGoogleQuotaOrAuthError(httpStatus: number, payload?: unknown): boolean {
+  if (httpStatus === 429) return true;
+  if (payload && typeof payload === 'object') {
+    const obj = payload as {
+      status?: string;
+      error?: { status?: string; code?: number; message?: string };
+      error_message?: string;
+    };
+    const statusStr = String(obj.status || obj.error?.status || '').toUpperCase();
+    const msg = String(obj.error?.message || obj.error_message || '').toLowerCase();
+    if (
+      statusStr === 'OVER_QUERY_LIMIT' ||
+      statusStr === 'RESOURCE_EXHAUSTED' ||
+      statusStr === 'OVER_DAILY_LIMIT' ||
+      statusStr === 'REQUEST_DENIED'
+    ) {
+      return true;
+    }
+    if (
+      httpStatus === 403 &&
+      (msg.includes('quota') ||
+        msg.includes('billing') ||
+        msg.includes('limit') ||
+        msg.includes('exceeded') ||
+        msg.includes('api key'))
+    ) {
+      return true;
+    }
+  }
+  return httpStatus === 403;
+}
+
+function extractClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(forwarded)
+    ? forwarded[0]
+    : typeof forwarded === 'string'
+    ? forwarded.split(',')[0]
+    : req.socket?.remoteAddress || '';
+  const trimmed = raw.trim();
+  return trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+}
+
+function isPrivateOrLoopbackIp(ip: string): boolean {
+  if (!ip) return true;
+  if (ip === '::1' || ip === '127.0.0.1' || ip === '0.0.0.0') return true;
+  if (ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('169.254.')) return true;
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) return true;
+  if (ip.startsWith('172.')) {
+    const second = Number(ip.split('.')[1]);
+    if (Number.isInteger(second) && second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+function parseSharedCoordsOrMapsUrl(raw: string): GeoCoordinates | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Plain "lat, lng" (e.g. 22.5726, 88.3639)
+  const plainMatch = trimmed.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (plainMatch) {
+    return parseCoords(plainMatch[1], plainMatch[2]);
+  }
+
+  // Google Maps shared URL patterns
+  const patterns = [
+    /@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/,
+    /[?&](?:q|query|ll|center)=(-?\d{1,2}\.\d+)(?:%2C|,)\s*(-?\d{1,3}\.\d+)/i,
+    /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,
+  ];
+  for (const re of patterns) {
+    const m = trimmed.match(re);
+    if (m) {
+      const coords = parseCoords(m[1], m[2]);
+      if (coords) return coords;
+    }
+  }
+  return null;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 6000
+): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function haversineDistanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -65,22 +180,21 @@ interface ReverseLocationResult {
   state?: string;
   country?: string;
 }
+interface LocationSearchItem {
+  id: string;
+  placeId?: string;
+  source?: 'google' | 'photon' | 'pin' | 'coords' | 'ai' | 'local';
+  label: string;
+  shortLabel: string;
+  area?: string;
+  town?: string;
+  state?: string;
+  country?: string;
+  coordinates: GeoCoordinates;
+}
 const reverseCache = new Map<string, CacheEntry<ReverseLocationResult>>();
-const searchCache = new Map<
-  string,
-  CacheEntry<
-    Array<{
-      id: string;
-      label: string;
-      shortLabel: string;
-      area?: string;
-      town?: string;
-      state?: string;
-      country?: string;
-      coordinates: GeoCoordinates;
-    }>
-  >
->();
+const searchCache = new Map<string, CacheEntry<LocationSearchItem[]>>();
+const placeDetailsCache = new Map<string, CacheEntry<LocationSearchItem>>();
 const nearbyCache = new Map<string, CacheEntry<HealthcareProvider[]>>();
 
 function getCached<T>(cache: Map<string, CacheEntry<T>>, key: string): T | null {
@@ -778,56 +892,154 @@ async function fetchPhotonNearby(
   }
 }
 
-export const locationRouter = Router();
+interface GoogleAddressComponent {
+  long_name?: string;
+  short_name?: string;
+  longText?: string;
+  shortText?: string;
+  types?: string[];
+}
 
-// Reverse geocode coordinates -> human-readable town/village/area name
-locationRouter.get('/location/reverse', async (req, res) => {
-  const coords = parseCoords(req.query.lat, req.query.lng);
-  if (!coords) {
-    res.status(400).json({ error: 'Valid lat and lng coordinates are required.' });
-    return;
+interface GooglePlaceItem {
+  id?: string;
+  displayName?: { text?: string; languageCode?: string };
+  formattedAddress?: string;
+  shortFormattedAddress?: string;
+  location?: { latitude?: number; longitude?: number };
+  types?: string[];
+  primaryType?: string;
+  googleMapsUri?: string;
+  nationalPhoneNumber?: string;
+  regularOpeningHours?: {
+    openNow?: boolean;
+    weekdayDescriptions?: string[];
+  };
+  rating?: number;
+  userRatingCount?: number;
+  businessStatus?: string;
+  addressComponents?: GoogleAddressComponent[];
+}
+
+function pickAddressComponent(
+  components: GoogleAddressComponent[] | undefined,
+  types: string[]
+): string {
+  if (!Array.isArray(components)) return '';
+  for (const t of types) {
+    const match = components.find((c) => Array.isArray(c.types) && c.types.includes(t));
+    if (match) {
+      const val = (match.longText || match.long_name || '').trim();
+      if (val) return val;
+    }
   }
+  return '';
+}
 
-  const cacheKey = `${coords.lat.toFixed(3)},${coords.lng.toFixed(3)}`;
+function buildGoogleReverseLabel(data: {
+  results?: Array<{
+    formatted_address?: string;
+    address_components?: GoogleAddressComponent[];
+  }>;
+  address_descriptor?: {
+    landmarks?: Array<{
+      display_name?: { text?: string };
+      spatial_relationship?: string;
+    }>;
+    areas?: Array<{
+      display_name?: { text?: string };
+      containment?: string;
+    }>;
+  };
+}): ReverseLocationResult | null {
+  const top = data.results?.[0];
+  if (!top) return null;
+  const comps = top.address_components || [];
+
+  const sub2 = pickAddressComponent(comps, ['sublocality_level_3', 'sublocality_level_2', 'neighborhood', 'premise']);
+  const sub1 = pickAddressComponent(comps, ['sublocality_level_1', 'sublocality']);
+  const route = pickAddressComponent(comps, ['route']);
+  const town = pickAddressComponent(comps, ['locality', 'administrative_area_level_3', 'administrative_area_level_2']);
+  const state = pickAddressComponent(comps, ['administrative_area_level_1']);
+  const country = pickAddressComponent(comps, ['country']);
+
+  const landmark = data.address_descriptor?.landmarks?.[0]?.display_name?.text?.trim() || '';
+  const areaDescriptor = data.address_descriptor?.areas?.[0]?.display_name?.text?.trim() || '';
+
+  const area = sub2 || sub1 || areaDescriptor || route || '';
+  const shortParts: string[] = [];
+  if (area) shortParts.push(area);
+  else if (landmark) shortParts.push(`Near ${landmark}`);
+  if (town && town.toLowerCase() !== area.toLowerCase()) shortParts.push(town);
+  if (shortParts.length === 0 && state) shortParts.push(state);
+
+  const shortLabel =
+    shortParts.slice(0, 2).join(', ') ||
+    (top.formatted_address ? top.formatted_address.split(',').slice(0, 3).join(', ').trim() : '');
+
+  if (!shortLabel && !top.formatted_address) return null;
+
+  const fullLabel = top.formatted_address || [landmark ? `Near ${landmark}` : '', area, town, state, country].filter(Boolean).join(', ');
+  return {
+    label: fullLabel,
+    shortLabel: shortLabel || fullLabel,
+    area: area || undefined,
+    town: town || undefined,
+    state: state || undefined,
+    country: country || undefined,
+  };
+}
+
+async function resolveReverseGeocodeInternal(
+  coords: GeoCoordinates
+): Promise<{ result: ReverseLocationResult | null; source: string; quotaExceeded: boolean }> {
+  const cacheKey = `${coords.lat.toFixed(4)},${coords.lng.toFixed(4)}`;
   const cached = getCached(reverseCache, cacheKey);
   if (cached) {
-    res.json({ ...cached, coordinates: coords });
-    return;
+    return { result: cached, source: 'cache', quotaExceeded: false };
   }
 
+  let quotaExceeded = false;
   const mapsKey = getServerMapsKey();
   if (mapsKey) {
     try {
-      const geoUrl = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${coords.lat},${coords.lng}&key=${encodeURIComponent(mapsKey)}`;
-      const gRes = await fetch(geoUrl);
-      if (gRes.ok) {
-        const gData = (await gRes.json()) as {
-          status?: string;
-          results?: Array<{ formatted_address?: string }>;
+      const geoUrl =
+        `https://maps.googleapis.com/maps/api/geocode/json?latlng=${coords.lat},${coords.lng}` +
+        `&region=in&language=en&extra_computations=ADDRESS_DESCRIPTORS&key=${encodeURIComponent(mapsKey)}`;
+      const gRes = await fetchWithTimeout(geoUrl, {
+        headers: { 'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID },
+      }, 6000);
+      const gData = (await gRes.json().catch(() => ({}))) as {
+        status?: string;
+        error_message?: string;
+        results?: Array<{
+          formatted_address?: string;
+          address_components?: GoogleAddressComponent[];
+        }>;
+        address_descriptor?: {
+          landmarks?: Array<{ display_name?: { text?: string }; spatial_relationship?: string }>;
+          areas?: Array<{ display_name?: { text?: string }; containment?: string }>;
         };
-        if (gData.status === 'OK' && gData.results?.[0]?.formatted_address) {
-          const full = gData.results[0].formatted_address;
-          const short = full.split(',').slice(0, 3).join(',').trim();
-          const result = { label: full, shortLabel: short || full };
-          setCached(reverseCache, cacheKey, result, 15 * 60 * 1000);
-          res.json({ ...result, coordinates: coords });
-          return;
+      };
+      if (isGoogleQuotaOrAuthError(gRes.status, gData)) {
+        quotaExceeded = true;
+      } else if (gRes.ok && gData.status === 'OK') {
+        const built = buildGoogleReverseLabel(gData);
+        if (built) {
+          setCached(reverseCache, cacheKey, built, 10 * 60 * 1000);
+          return { result: built, source: 'google', quotaExceeded: false };
         }
       }
     } catch {
-      // Fall through to Photon
+      // Fall through to Photon without retrying Google
     }
   }
 
-  // Primary open reverse geocoder: Photon Komoot
   const photonResult = await reversePhotonLocation(coords.lat, coords.lng);
   if (photonResult) {
-    setCached(reverseCache, cacheKey, photonResult, 15 * 60 * 1000);
-    res.json({ ...photonResult, coordinates: coords });
-    return;
+    setCached(reverseCache, cacheKey, photonResult, 10 * 60 * 1000);
+    return { result: photonResult, source: 'photon', quotaExceeded };
   }
 
-  // Secondary fallback: Nominatim reverse
   const nomController = new AbortController();
   const nomTimeout = setTimeout(() => nomController.abort(), 5000);
   try {
@@ -842,9 +1054,8 @@ locationRouter.get('/location/reverse', async (req, res) => {
       const shortLabel = buildShortLocationLabel(nData.address, nData.display_name);
       const label = nData.display_name || shortLabel;
       const result: ReverseLocationResult = { label, shortLabel, ...structured };
-      setCached(reverseCache, cacheKey, result, 15 * 60 * 1000);
-      res.json({ ...result, coordinates: coords });
-      return;
+      setCached(reverseCache, cacheKey, result, 10 * 60 * 1000);
+      return { result, source: 'nominatim', quotaExceeded };
     }
   } catch {
     // Fallback to formatted coordinate label
@@ -852,33 +1063,614 @@ locationRouter.get('/location/reverse', async (req, res) => {
     clearTimeout(nomTimeout);
   }
 
-  const fallback = `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`;
-  res.json({ label: fallback, shortLabel: fallback, coordinates: coords });
-});
+  return { result: null, source: 'coords', quotaExceeded };
+}
 
-// Forward geocode any typed area, village, city, or PIN code -> coordinates + suggestions
-locationRouter.get('/location/search', async (req, res) => {
-  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-  if (q.length < 2 || q.length > 160) {
-    res.status(400).json({ error: 'Please enter at least 2 characters for a location.' });
+function mapGooglePlaceToProvider(
+  p: GooglePlaceItem,
+  origin: GeoCoordinates,
+  forcedCategory: ProviderCategory,
+  forcedDepartment?: DepartmentId
+): HealthcareProvider | null {
+  const lat = p.location?.latitude;
+  const lng = p.location?.longitude;
+  if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return null;
+  }
+  const rawName = (p.displayName?.text || '').trim();
+  if (rawName.length < 2) return null;
+
+  const displayAddress = (p.formattedAddress || p.shortFormattedAddress || rawName).trim();
+  const shortAddr = (p.shortFormattedAddress || displayAddress.split(',').slice(0, 3).join(',').trim()).trim();
+  const distanceKm = haversineDistanceKm(origin.lat, origin.lng, lat, lng);
+  const phone = (p.nationalPhoneNumber || '').trim();
+  const openNow = p.regularOpeningHours?.openNow ?? true;
+  const weekdayLines = Array.isArray(p.regularOpeningHours?.weekdayDescriptions)
+    ? p.regularOpeningHours!.weekdayDescriptions!
+    : [];
+  const is24x7 =
+    weekdayLines.some((d) => d.toLowerCase().includes('open 24 hours')) ||
+    forcedCategory === 'hospital' ||
+    forcedCategory === 'blood_bank';
+  const hoursSummary =
+    weekdayLines.length > 0
+      ? weekdayLines[0].replace(/^[A-Za-z]+:\s*/, '')
+      : is24x7
+      ? 'Open 24 Hours (Call to confirm)'
+      : 'Call or check Maps for timings';
+
+  const inferredDept =
+    forcedCategory === 'doctor'
+      ? forcedDepartment || inferDepartmentFromText(`${rawName} ${p.primaryType || ''} ${displayAddress}`)
+      : undefined;
+
+  const specialtyMap: Record<ProviderCategory, LocalizedText> = {
+    hospital: {
+      en: 'Hospital & Emergency Care',
+      bn: 'হাসপাতাল ও জরুরি চিকিৎসা',
+      hi: 'अस्पताल एवं आपातकालीन सेवा',
+    },
+    doctor:
+      inferredDept && DEPARTMENT_SEARCH_TERMS[inferredDept]
+        ? DEPARTMENT_SEARCH_TERMS[inferredDept].label
+        : {
+            en: 'Doctor / Clinic Chamber',
+            bn: 'স্থানীয় ডাক্তার ও ক্লিনিক',
+            hi: 'स्थानीय डॉक्टर एवं क्लिनिक',
+          },
+    diagnostic: {
+      en: 'Diagnostic & Pathology Lab',
+      bn: 'ডায়াগনস্টিক ও প্যাথলজি ল্যাব',
+      hi: 'डायग्नोस्टिक एवं पैथोलॉजी लैब',
+    },
+    pharmacy: {
+      en: 'Pharmacy & Medical Store',
+      bn: 'ফার্মেসি ও ওষুধের দোকান',
+      hi: 'फार्मेसी एवं मेडिकल स्टोर',
+    },
+    blood_bank: {
+      en: 'Blood Bank & Transfusion Center',
+      bn: 'ব্লাড ব্যাংক ও রক্ত কেন্দ্র',
+      hi: 'ब्लड बैंक एवं रक्त केंद्र',
+    },
+  };
+
+  const hospitalType =
+    forcedCategory === 'hospital' ? inferHospitalOwnership(rawName, displayAddress) : undefined;
+  const hospitalSupportedDepts: DepartmentId[] | undefined =
+    forcedCategory === 'hospital'
+      ? forcedDepartment
+        ? [forcedDepartment, 'general_medicine']
+        : inferHospitalDepartmentsFromText(`${rawName} ${displayAddress}`)
+      : undefined;
+
+  return {
+    id: `gmp-${forcedCategory}-${p.id || `${lat.toFixed(5)}-${lng.toFixed(5)}`}`,
+    category: forcedCategory,
+    departmentId: inferredDept,
+    supportedDepartments: hospitalSupportedDepts,
+    hospitalType,
+    bedAvailability:
+      forcedCategory === 'hospital'
+        ? {
+            generalAvailable: 0,
+            generalTotal: 0,
+            icuAvailable: 0,
+            icuTotal: 0,
+            emergencyAvailable: 0,
+            emergencyTotal: 0,
+            status: 'call_to_confirm',
+            lastUpdated: 'Confirm live beds by phone',
+          }
+        : undefined,
+    govtSchemes:
+      hospitalType === 'government'
+        ? ['Free Govt OPD / Swasthya Sathi / Ayushman Bharat']
+        : undefined,
+    reachTier: distanceKm <= 25 ? 'nearby' : distanceKm <= 150 ? 'regional' : 'national_top',
+    cityLabel: shortAddr ? textAll(shortAddr) : undefined,
+    name: textAll(rawName),
+    specialty:
+      forcedCategory === 'hospital' && hospitalType === 'government'
+        ? {
+            en: 'Government Hospital (Sarkari) · 24/7 Care',
+            bn: 'সরকারি হাসপাতাল · ২৪/৭ চিকিৎসা',
+            hi: 'सरकारी अस्पताल · 24/7 सेवा',
+          }
+        : specialtyMap[forcedCategory],
+    qualifications:
+      forcedCategory === 'hospital'
+        ? hospitalType === 'government'
+          ? 'Government / Public Hospital · Call desk for live beds'
+          : 'Private Hospital / Nursing Home · Call desk for live beds'
+        : forcedCategory === 'blood_bank'
+        ? 'Call blood bank desk to confirm live blood group stock'
+        : forcedCategory === 'diagnostic'
+        ? 'Pathology, Blood Test & Scan Services'
+        : forcedCategory === 'pharmacy'
+        ? 'Medicines & Pharmacy Store'
+        : 'Doctor Chamber / Medical Clinic',
+    facilityName: shortAddr ? textAll(shortAddr) : undefined,
+    address: textAll(displayAddress),
+    coordinates: { lat, lng },
+    distanceKm,
+    phone,
+    whatsapp: phone,
+    emergencyPhone: forcedCategory === 'hospital' || forcedCategory === 'blood_bank' ? phone || undefined : undefined,
+    visitingHours: [
+      {
+        days: { en: 'Hours', bn: 'সময়সূচী', hi: 'समय' },
+        hours: hoursSummary,
+        is24x7,
+      },
+    ],
+    isOpenNow: openNow,
+    is24x7,
+    feeMin: 0,
+    feeLabel: { en: 'Fee / Charges', bn: 'ফি / চার্জ', hi: 'फीस / शुल्क' },
+    rating: typeof p.rating === 'number' ? p.rating : 0,
+    reviewCount: typeof p.userRatingCount === 'number' ? p.userRatingCount : 0,
+    verified: p.businessStatus === 'OPERATIONAL',
+    wheelchairAccessible: false,
+    languagesSpoken: ['Local', 'Bengali', 'Hindi', 'English'],
+    services: [specialtyMap[forcedCategory]],
+    isLiveResult: true,
+    googleMapsUri:
+      p.googleMapsUri ||
+      `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`,
+    reviews: [],
+  };
+}
+
+async function fetchGooglePlacesNearby(
+  mapsKey: string,
+  origin: GeoCoordinates,
+  includedTypes: string[],
+  forcedCategory: ProviderCategory,
+  maxResultCount: number,
+  radiusMeters: number,
+  forcedDepartment?: DepartmentId
+): Promise<{ providers: HealthcareProvider[]; quotaExceeded: boolean }> {
+  try {
+    const res = await fetchWithTimeout(
+      'https://places.googleapis.com/v1/places:searchNearby',
+      {
+        method: 'POST',
+        headers: gmpHeaders(mapsKey, GMP_NEARBY_FIELD_MASK),
+        body: JSON.stringify({
+          includedTypes,
+          maxResultCount: Math.min(20, Math.max(1, maxResultCount)),
+          rankPreference: 'DISTANCE',
+          languageCode: 'en',
+          regionCode: 'in',
+          locationRestriction: {
+            circle: {
+              center: { latitude: origin.lat, longitude: origin.lng },
+              radius: Math.min(50000, Math.max(500, radiusMeters)),
+            },
+          },
+        }),
+      },
+      7000
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      places?: GooglePlaceItem[];
+      error?: { status?: string; message?: string };
+    };
+    if (isGoogleQuotaOrAuthError(res.status, data)) {
+      return { providers: [], quotaExceeded: true };
+    }
+    if (!res.ok || !Array.isArray(data.places)) {
+      return { providers: [], quotaExceeded: false };
+    }
+    const providers = data.places
+      .map((pl) => mapGooglePlaceToProvider(pl, origin, forcedCategory, forcedDepartment))
+      .filter((item): item is HealthcareProvider => item !== null);
+    return { providers, quotaExceeded: false };
+  } catch {
+    return { providers: [], quotaExceeded: false };
+  }
+}
+
+async function fetchGooglePlacesText(
+  mapsKey: string,
+  origin: GeoCoordinates,
+  textQuery: string,
+  forcedCategory: ProviderCategory,
+  maxResultCount: number,
+  radiusMeters: number,
+  forcedDepartment?: DepartmentId
+): Promise<{ providers: HealthcareProvider[]; quotaExceeded: boolean }> {
+  try {
+    const res = await fetchWithTimeout(
+      'https://places.googleapis.com/v1/places:searchText',
+      {
+        method: 'POST',
+        headers: gmpHeaders(mapsKey, GMP_NEARBY_FIELD_MASK),
+        body: JSON.stringify({
+          textQuery,
+          maxResultCount: Math.min(20, Math.max(1, maxResultCount)),
+          rankPreference: 'DISTANCE',
+          languageCode: 'en',
+          regionCode: 'in',
+          locationBias: {
+            circle: {
+              center: { latitude: origin.lat, longitude: origin.lng },
+              radius: Math.min(50000, Math.max(1000, radiusMeters)),
+            },
+          },
+        }),
+      },
+      7000
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      places?: GooglePlaceItem[];
+      error?: { status?: string; message?: string };
+    };
+    if (isGoogleQuotaOrAuthError(res.status, data)) {
+      return { providers: [], quotaExceeded: true };
+    }
+    if (!res.ok || !Array.isArray(data.places)) {
+      return { providers: [], quotaExceeded: false };
+    }
+    const providers = data.places
+      .map((pl) => mapGooglePlaceToProvider(pl, origin, forcedCategory, forcedDepartment))
+      .filter((item): item is HealthcareProvider => item !== null);
+    return { providers, quotaExceeded: false };
+  } catch {
+    return { providers: [], quotaExceeded: false };
+  }
+}
+
+async function fetchGoogleAutocomplete(
+  mapsKey: string,
+  input: string,
+  options: {
+    bias?: GeoCoordinates | null;
+    sessionToken?: string;
+    indiaOnly?: boolean;
+  }
+): Promise<{ results: LocationSearchItem[]; quotaExceeded: boolean }> {
+  const body: Record<string, unknown> = {
+    input,
+    languageCode: 'en',
+    regionCode: 'in',
+  };
+  if (options.indiaOnly) {
+    body.includedRegionCodes = ['in'];
+  }
+  if (options.sessionToken) {
+    body.sessionToken = options.sessionToken;
+  }
+  if (options.bias) {
+    body.locationBias = {
+      circle: {
+        center: { latitude: options.bias.lat, longitude: options.bias.lng },
+        radius: 50000.0,
+      },
+    };
+  }
+  try {
+    const res = await fetchWithTimeout(
+      'https://places.googleapis.com/v1/places:autocomplete',
+      {
+        method: 'POST',
+        headers: gmpHeaders(mapsKey, GMP_PLACES_AUTOCOMPLETE_FIELD_MASK),
+        body: JSON.stringify(body),
+      },
+      6000
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      suggestions?: Array<{
+        placePrediction?: {
+          placeId?: string;
+          text?: { text?: string };
+          structuredFormat?: {
+            mainText?: { text?: string };
+            secondaryText?: { text?: string };
+          };
+          distanceMeters?: number;
+        };
+      }>;
+      error?: { status?: string; message?: string };
+    };
+    if (isGoogleQuotaOrAuthError(res.status, data)) {
+      return { results: [], quotaExceeded: true };
+    }
+    if (!res.ok || !Array.isArray(data.suggestions)) {
+      return { results: [], quotaExceeded: false };
+    }
+    const results: LocationSearchItem[] = [];
+    for (const s of data.suggestions) {
+      const pred = s.placePrediction;
+      if (!pred?.placeId) continue;
+      const mainText = (pred.structuredFormat?.mainText?.text || pred.text?.text || '').trim();
+      const secondaryText = (pred.structuredFormat?.secondaryText?.text || '').trim();
+      const fullLabel = (pred.text?.text || [mainText, secondaryText].filter(Boolean).join(', ')).trim();
+      if (!mainText) continue;
+      const shortLabel = secondaryText
+        ? `${mainText}, ${secondaryText.split(',')[0].trim()}`
+        : mainText;
+      results.push({
+        id: pred.placeId,
+        placeId: pred.placeId,
+        source: 'google',
+        label: fullLabel,
+        shortLabel,
+        area: mainText,
+        town: secondaryText.split(',')[0]?.trim() || undefined,
+        coordinates: options.bias ? { ...options.bias } : { lat: 0, lng: 0 },
+      });
+    }
+    return { results, quotaExceeded: false };
+  } catch {
+    return { results: [], quotaExceeded: false };
+  }
+}
+
+export const locationRouter = Router();
+
+// Last-resort approximate IP location when browser/WebView blocks GPS
+locationRouter.get('/location/ip-approx', async (req, res) => {
+  const clientIp = extractClientIp(req);
+  if (net.isIP(clientIp) === 0 || isPrivateOrLoopbackIp(clientIp)) {
+    res.json({ found: false, reason: 'local_network' });
     return;
   }
 
-  const cacheKey = q.toLowerCase();
-  const cached = getCached(searchCache, cacheKey);
+  try {
+    const resp = await fetchWithTimeout(
+      `http://ip-api.com/json/${encodeURIComponent(clientIp)}?fields=status,country,regionName,city,zip,lat,lon`,
+      { headers: { Accept: 'application/json' } },
+      4000
+    );
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        status?: string;
+        country?: string;
+        regionName?: string;
+        city?: string;
+        zip?: string;
+        lat?: number;
+        lon?: number;
+      };
+      if (data.status === 'success' && Number.isFinite(data.lat) && Number.isFinite(data.lon)) {
+        const shortParts = [data.city, data.regionName].filter(Boolean);
+        res.json({
+          found: true,
+          source: 'ip',
+          shortLabel: shortParts.join(', ') || data.country || 'Approximate Area',
+          label: [data.city, data.regionName, data.zip, data.country].filter(Boolean).join(', '),
+          coordinates: { lat: data.lat!, lng: data.lon! },
+        });
+        return;
+      }
+    }
+  } catch {
+    // Fall through to ipwho.is
+  }
+
+  try {
+    const resp = await fetchWithTimeout(
+      `https://ipwho.is/${encodeURIComponent(clientIp)}`,
+      { headers: { Accept: 'application/json' } },
+      4000
+    );
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        success?: boolean;
+        country?: string;
+        region?: string;
+        city?: string;
+        postal?: string;
+        latitude?: number;
+        longitude?: number;
+      };
+      if (data.success && Number.isFinite(data.latitude) && Number.isFinite(data.longitude)) {
+        const shortParts = [data.city, data.region].filter(Boolean);
+        res.json({
+          found: true,
+          source: 'ip',
+          shortLabel: shortParts.join(', ') || data.country || 'Approximate Area',
+          label: [data.city, data.region, data.postal, data.country].filter(Boolean).join(', '),
+          coordinates: { lat: data.latitude!, lng: data.longitude! },
+        });
+        return;
+      }
+    }
+  } catch {
+    // Safe no-op
+  }
+
+  res.json({ found: false, reason: 'unavailable' });
+});
+
+// Resolve Google Places (New) Place ID -> exact lat/lng + full address (closes autocomplete session)
+locationRouter.get('/location/place-details', async (req, res) => {
+  const placeId = typeof req.query.placeId === 'string' ? req.query.placeId.trim() : '';
+  const sessionToken =
+    typeof req.query.sessionToken === 'string' ? req.query.sessionToken.trim().slice(0, 128) : '';
+  if (!placeId || placeId.length > 260) {
+    res.status(400).json({ error: 'Valid placeId is required.' });
+    return;
+  }
+
+  const cached = getCached(placeDetailsCache, placeId);
   if (cached) {
-    res.json({ results: cached });
+    res.json({ place: cached, source: 'google-cache', quotaExceeded: false });
     return;
   }
 
   const mapsKey = getServerMapsKey();
+  if (!mapsKey) {
+    res.status(503).json({ error: 'Google Maps key is not configured.', quotaExceeded: false });
+    return;
+  }
+
+  const url = new URL(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`);
+  url.searchParams.set('languageCode', 'en');
+  if (sessionToken) {
+    url.searchParams.set('sessionToken', sessionToken);
+  }
+
+  try {
+    const gRes = await fetchWithTimeout(
+      url.toString(),
+      {
+        method: 'GET',
+        headers: gmpHeaders(mapsKey, GMP_PLACE_DETAILS_FIELD_MASK),
+      },
+      6000
+    );
+    const data = (await gRes.json().catch(() => ({}))) as GooglePlaceItem & {
+      error?: { status?: string; message?: string };
+    };
+    if (isGoogleQuotaOrAuthError(gRes.status, data)) {
+      res.json({ place: null, source: 'google', quotaExceeded: true });
+      return;
+    }
+    const lat = data.location?.latitude;
+    const lng = data.location?.longitude;
+    if (!gRes.ok || typeof lat !== 'number' || typeof lng !== 'number') {
+      res.status(404).json({ error: 'Place coordinates could not be resolved.', quotaExceeded: false });
+      return;
+    }
+
+    const comps = data.addressComponents || [];
+    const mainName = (data.displayName?.text || '').trim();
+    const sublocality = pickAddressComponent(comps, ['sublocality_level_2', 'sublocality_level_1', 'neighborhood']);
+    const town = pickAddressComponent(comps, ['locality', 'administrative_area_level_2']);
+    const state = pickAddressComponent(comps, ['administrative_area_level_1']);
+    const country = pickAddressComponent(comps, ['country']);
+    const fullLabel = data.formattedAddress || data.shortFormattedAddress || mainName;
+    const shortParts = Array.from(
+      new Set([mainName || sublocality, town && town !== mainName ? town : '', state && !mainName ? state : ''].filter(Boolean))
+    );
+    const place: LocationSearchItem = {
+      id: data.id || placeId,
+      placeId: data.id || placeId,
+      source: 'google',
+      label: fullLabel,
+      shortLabel: shortParts.slice(0, 2).join(', ') || data.shortFormattedAddress || fullLabel,
+      area: mainName || sublocality || undefined,
+      town: town || undefined,
+      state: state || undefined,
+      country: country || undefined,
+      coordinates: { lat, lng },
+    };
+    setCached(placeDetailsCache, placeId, place, 10 * 60 * 1000);
+    res.json({ place, source: 'google', quotaExceeded: false });
+  } catch {
+    res.status(502).json({ error: 'Failed to resolve place details.', quotaExceeded: false });
+  }
+});
+
+// Reverse geocode coordinates -> human-readable basti/para/village/area name
+locationRouter.get('/location/reverse', async (req, res) => {
+  const coords = parseCoords(req.query.lat, req.query.lng);
+  if (!coords) {
+    res.status(400).json({ error: 'Valid lat and lng coordinates are required.' });
+    return;
+  }
+
+  const { result, source, quotaExceeded } = await resolveReverseGeocodeInternal(coords);
+  if (result) {
+    res.json({ ...result, source, quotaExceeded, coordinates: coords });
+    return;
+  }
+
+  const fallback = `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`;
+  res.json({ label: fallback, shortLabel: fallback, source: 'coords', quotaExceeded, coordinates: coords });
+});
+
+// Forward autocomplete any Indian basti, para, gali, village, landmark, PIN code, or pasted Maps link
+locationRouter.get('/location/search', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (q.length < 2 || q.length > 500) {
+    res.status(400).json({ error: 'Please enter at least 2 characters for a location.' });
+    return;
+  }
+
+  // Direct coordinate or shared Google Maps link pasted into search box
+  const sharedCoords = parseSharedCoordsOrMapsUrl(q);
+  if (sharedCoords) {
+    const rev = await resolveReverseGeocodeInternal(sharedCoords);
+    const label = rev.result?.label || `${sharedCoords.lat.toFixed(5)}, ${sharedCoords.lng.toFixed(5)}`;
+    const shortLabel = rev.result?.shortLabel || label;
+    res.json({
+      results: [
+        {
+          id: `coords-${sharedCoords.lat.toFixed(5)}-${sharedCoords.lng.toFixed(5)}`,
+          source: 'coords',
+          label,
+          shortLabel,
+          area: rev.result?.area,
+          town: rev.result?.town,
+          state: rev.result?.state,
+          country: rev.result?.country,
+          coordinates: sharedCoords,
+        },
+      ],
+      source: 'coords',
+      quotaExceeded: rev.quotaExceeded,
+    });
+    return;
+  }
+
+  const bias = parseCoords(req.query.lat, req.query.lng);
+  const sessionToken =
+    typeof req.query.sessionToken === 'string' ? req.query.sessionToken.trim().slice(0, 128) : '';
+  const biasKey = bias ? `${bias.lat.toFixed(1)},${bias.lng.toFixed(1)}` : 'global';
+  const cacheKey = `${q.toLowerCase()}::${biasKey}`;
+  const cached = getCached(searchCache, cacheKey);
+  if (cached) {
+    res.json({ results: cached, source: cached[0]?.source || 'cache', quotaExceeded: false });
+    return;
+  }
+
+  let quotaExceeded = false;
+  const mapsKey = getServerMapsKey();
   const isIndianPin = /^\d{6}$/.test(q);
+
+  // Step 1: Google Maps Places API (New) Autocomplete (best coverage for Indian bastis, paras, galis, villages & landmarks)
   if (mapsKey) {
-    try {
-      const geoUrl = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(q)}${isIndianPin ? '&region=in' : ''}&key=${encodeURIComponent(mapsKey)}`;
-      const gRes = await fetch(geoUrl);
-      if (gRes.ok) {
-        const gData = (await gRes.json()) as {
+    const acIndia = await fetchGoogleAutocomplete(mapsKey, q, {
+      bias,
+      sessionToken: sessionToken || undefined,
+      indiaOnly: true,
+    });
+    if (acIndia.quotaExceeded) {
+      quotaExceeded = true;
+    } else if (acIndia.results.length > 0) {
+      setCached(searchCache, cacheKey, acIndia.results, 10 * 60 * 1000);
+      res.json({ results: acIndia.results, source: 'google', quotaExceeded: false });
+      return;
+    } else if (!isIndianPin) {
+      // Allow global queries (e.g. Dhaka, London) when India-scoped autocomplete returned empty
+      const acGlobal = await fetchGoogleAutocomplete(mapsKey, q, {
+        bias,
+        sessionToken: sessionToken || undefined,
+        indiaOnly: false,
+      });
+      if (acGlobal.quotaExceeded) {
+        quotaExceeded = true;
+      } else if (acGlobal.results.length > 0) {
+        setCached(searchCache, cacheKey, acGlobal.results, 10 * 60 * 1000);
+        res.json({ results: acGlobal.results, source: 'google', quotaExceeded: false });
+        return;
+      }
+    }
+
+    // Fallback to Google Geocoding for exact 6-digit Indian PIN codes if autocomplete had no hits
+    if (!quotaExceeded && isIndianPin) {
+      try {
+        const geoUrl =
+          `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(q)}` +
+          `&region=in&language=en&key=${encodeURIComponent(mapsKey)}`;
+        const gRes = await fetchWithTimeout(geoUrl, {
+          headers: { 'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID },
+        }, 5500);
+        const gData = (await gRes.json().catch(() => ({}))) as {
           status?: string;
           results?: Array<{
             place_id?: string;
@@ -886,8 +1678,10 @@ locationRouter.get('/location/search', async (req, res) => {
             geometry?: { location?: { lat?: number; lng?: number } };
           }>;
         };
-        if (gData.status === 'OK' && Array.isArray(gData.results) && gData.results.length > 0) {
-          const mapped = gData.results
+        if (isGoogleQuotaOrAuthError(gRes.status, gData)) {
+          quotaExceeded = true;
+        } else if (gRes.ok && gData.status === 'OK' && Array.isArray(gData.results) && gData.results.length > 0) {
+          const mappedPin: LocationSearchItem[] = gData.results
             .filter(
               (r) =>
                 typeof r.geometry?.location?.lat === 'number' &&
@@ -897,7 +1691,9 @@ locationRouter.get('/location/search', async (req, res) => {
             .map((r, idx) => {
               const full = r.formatted_address || q;
               return {
-                id: r.place_id || `geo-${idx}`,
+                id: r.place_id || `geo-pin-${idx}`,
+                placeId: r.place_id,
+                source: 'pin',
                 label: full,
                 shortLabel: full.split(',').slice(0, 3).join(',').trim() || full,
                 coordinates: {
@@ -906,15 +1702,15 @@ locationRouter.get('/location/search', async (req, res) => {
                 },
               };
             });
-          if (mapped.length > 0) {
-            setCached(searchCache, cacheKey, mapped, 10 * 60 * 1000);
-            res.json({ results: mapped });
+          if (mappedPin.length > 0) {
+            setCached(searchCache, cacheKey, mappedPin, 10 * 60 * 1000);
+            res.json({ results: mappedPin, source: 'google', quotaExceeded: false });
             return;
           }
         }
+      } catch {
+        // Fall through to Photon + India Post
       }
-    } catch {
-      // Fall through to multi-source Photon + India Post + Nominatim + Gemini
     }
   }
 
@@ -943,7 +1739,7 @@ locationRouter.get('/location/search', async (req, res) => {
     }
   };
 
-  // Source 1 & 2 in parallel: Photon Komoot + India Post API (when 6-digit PIN detected)
+  // Fallback sources: Photon Komoot + India Post PIN API
   const pinMatch = q.match(/\b(\d{6})\b/);
   let pinHintQueries: Array<{ label: string; shortLabel: string; searchTerm: string; state?: string; district?: string }> = [];
 
@@ -988,7 +1784,7 @@ locationRouter.get('/location/search', async (req, res) => {
         }
       }
     } catch {
-      // Safe no-op: continue with Photon/Nominatim/Gemini
+      // Safe no-op
     } finally {
       clearTimeout(pinTimeout);
     }
@@ -999,20 +1795,23 @@ locationRouter.get('/location/search', async (req, res) => {
     pinLookupPromise,
   ]);
 
-  let mapped = photonPrimary;
+  let mapped: LocationSearchItem[] = photonPrimary.map((item) => ({ ...item, source: 'photon' as const }));
 
-  // If India Post returned villages/post offices for a PIN code and Photon didn't have PIN coords, resolve via Photon using the Post Office/District name
   if (mapped.length === 0 && pinHintQueries.length > 0) {
-    mapped = await searchPhotonLocations(pinHintQueries[0].searchTerm, 5);
+    mapped = (await searchPhotonLocations(pinHintQueries[0].searchTerm, 5)).map((item) => ({
+      ...item,
+      source: 'photon' as const,
+    }));
     if (mapped.length === 0 && pinHintQueries[0].district) {
-      mapped = await searchPhotonLocations(
-        `${pinHintQueries[0].district}, ${pinHintQueries[0].state || 'India'}`,
-        4
-      );
+      mapped = (
+        await searchPhotonLocations(
+          `${pinHintQueries[0].district}, ${pinHintQueries[0].state || 'India'}`,
+          4
+        )
+      ).map((item) => ({ ...item, source: 'photon' as const }));
     }
   }
 
-  // Source 3: Safe Nominatim fallback if Photon returned empty
   if (mapped.length === 0) {
     let items = isIndianPin
       ? await queryNominatimSafe(q, true)
@@ -1032,6 +1831,7 @@ locationRouter.get('/location/search', async (req, res) => {
         const structured = extractStructuredAddress(it.address);
         return {
           id: String(it.place_id ?? `nom-${idx}`),
+          source: 'photon' as const,
           label: full,
           shortLabel: buildShortLocationLabel(it.address, full.split(',').slice(0, 3).join(',')),
           area: structured.area || undefined,
@@ -1043,7 +1843,7 @@ locationRouter.get('/location/search', async (req, res) => {
       });
   }
 
-  // Source 4 (Final AI Fallback): Gemini Location Intelligence for any tiny village, spelling variation, or global PIN/ZIP
+  // Final AI fallback for spelling variations or unmapped hamlets
   if (mapped.length === 0) {
     const ai = getGeminiLocationClient();
     if (ai) {
@@ -1056,8 +1856,8 @@ locationRouter.get('/location/search', async (req, res) => {
           model: 'gemini-4-hydrogen',
           store: false,
           system_instruction:
-            'You are a worldwide geographic resolver. Given any village, town, neighborhood, street, ZIP/PIN code, or landmark globally, return 1 to 4 most likely real geographic matches with accurate latitude/longitude, local area/town, state, and country.',
-          input: `Resolve geographic location suggestions worldwide for: "${q}"${hintSuffix}`,
+            'You are a worldwide geographic resolver. Given any village, basti, para, town, neighborhood, street, ZIP/PIN code, or landmark, return 1 to 4 most likely real geographic matches with accurate latitude/longitude, local area/town, state, and country.',
+          input: `Resolve geographic location suggestions for: "${q}"${hintSuffix}`,
           response_format: {
             type: 'text',
             mime_type: 'application/json',
@@ -1106,6 +1906,7 @@ locationRouter.get('/location/search', async (req, res) => {
             .slice(0, 4)
             .map((m, i) => ({
               id: `gem-${i}-${m.lat.toFixed(3)}`,
+              source: 'ai' as const,
               label: m.fullLabel || m.shortLabel,
               shortLabel: m.shortLabel,
               area: m.area,
@@ -1121,11 +1922,11 @@ locationRouter.get('/location/search', async (req, res) => {
     }
   }
 
-  // Merge exact India Post villages/localities at the top when coordinates are available
   if (pinHintQueries.length > 0 && mapped.length > 0) {
     const baseCoords = mapped[0].coordinates;
-    const pinEntries = pinHintQueries.slice(0, 4).map((hint, i) => ({
+    const pinEntries: LocationSearchItem[] = pinHintQueries.slice(0, 4).map((hint, i) => ({
       id: `pin-${pinMatch![1]}-${i}`,
+      source: 'pin',
       label: hint.label,
       shortLabel: hint.shortLabel,
       area: hint.shortLabel.split(',')[0]?.trim(),
@@ -1136,17 +1937,17 @@ locationRouter.get('/location/search', async (req, res) => {
     }));
     const merged = [...pinEntries, ...mapped].slice(0, 8);
     setCached(searchCache, cacheKey, merged, 10 * 60 * 1000);
-    res.json({ results: merged });
+    res.json({ results: merged, source: 'pin', quotaExceeded });
     return;
   }
 
   if (mapped.length > 0) {
     setCached(searchCache, cacheKey, mapped, 10 * 60 * 1000);
   }
-  res.json({ results: mapped });
+  res.json({ results: mapped, source: mapped[0]?.source || 'photon', quotaExceeded });
 });
 
-// Live nearby healthcare discovery around ANY coordinates (Photon + Nominatim + Gemini AI fallback)
+// Live nearby healthcare discovery strictly ranked by distance around ANY coordinates
 locationRouter.get('/location/nearby-healthcare', async (req, res) => {
   const coords = parseCoords(req.query.lat, req.query.lng);
   if (!coords) {
@@ -1167,11 +1968,22 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
   const department = (
     normalizedDept && normalizedDept in DEPARTMENT_SEARCH_TERMS ? normalizedDept : undefined
   ) as DepartmentId | undefined;
-  const targetCategory: ProviderCategory =
-    rawTargetCategory === 'hospital' ? 'hospital' : 'doctor';
+  const validCategories: Array<'all' | ProviderCategory> = [
+    'all',
+    'doctor',
+    'hospital',
+    'diagnostic',
+    'pharmacy',
+    'blood_bank',
+  ];
+  const requestedCategory: 'all' | ProviderCategory = validCategories.includes(
+    rawTargetCategory as 'all' | ProviderCategory
+  )
+    ? (rawTargetCategory as 'all' | ProviderCategory)
+    : 'all';
 
   const noCache = req.query.nocache === '1' || req.query.nocache === 'true';
-  const cacheKey = `${coords.lat.toFixed(2)},${coords.lng.toFixed(2)}:${targetCategory}:${department || 'all'}`;
+  const cacheKey = `${coords.lat.toFixed(3)},${coords.lng.toFixed(3)}:${requestedCategory}:${department || 'all'}`;
   const cached = noCache ? null : getCached(nearbyCache, cacheKey);
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   if (cached) {
@@ -1181,73 +1993,184 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
         distanceKm: haversineDistanceKm(coords.lat, coords.lng, p.coordinates.lat, p.coordinates.lng),
       }))
       .sort((a, b) => (a.distanceKm ?? 9999) - (b.distanceKm ?? 9999));
-    res.json({ providers: recalculated, source: 'live-location', fetchedAt: new Date().toISOString() });
+    res.json({
+      providers: recalculated,
+      source: 'live-location',
+      quotaExceeded: false,
+      fetchedAt: new Date().toISOString(),
+    });
     return;
   }
 
-  // Search ~28km box around the exact user coordinates using Photon Komoot + Nominatim in parallel
-  const radiusDeg = 0.28;
-  const tasks: Array<Promise<HealthcareProvider[]>> = department
-    ? targetCategory === 'hospital'
-      ? [
-          fetchPhotonNearby(coords, 'hospital', 'amenity:hospital', 'hospital', 0.38, department),
-          fetchNominatimNearby(
+  let combined: HealthcareProvider[] = [];
+  let source = 'live-location';
+  let quotaExceeded = false;
+  const mapsKey = getServerMapsKey();
+
+  // Primary: Google Maps Platform Places API (New) ranked strictly by DISTANCE
+  if (mapsKey) {
+    const gTasks: Array<Promise<{ providers: HealthcareProvider[]; quotaExceeded: boolean }>> = [];
+    if (requestedCategory === 'blood_bank') {
+      gTasks.push(
+        fetchGooglePlacesText(mapsKey, coords, 'blood bank', 'blood_bank', 12, 25000),
+        fetchGooglePlacesText(mapsKey, coords, 'blood donation center hospital', 'blood_bank', 8, 35000)
+      );
+    } else if (requestedCategory === 'diagnostic') {
+      gTasks.push(
+        fetchGooglePlacesText(mapsKey, coords, 'diagnostic pathology lab', 'diagnostic', 12, 15000),
+        fetchGooglePlacesText(mapsKey, coords, 'xray ultrasound scan center', 'diagnostic', 8, 15000)
+      );
+    } else if (requestedCategory === 'pharmacy') {
+      gTasks.push(fetchGooglePlacesNearby(mapsKey, coords, ['pharmacy', 'drugstore'], 'pharmacy', 15, 8000));
+    } else if (requestedCategory === 'hospital') {
+      if (department) {
+        gTasks.push(
+          fetchGooglePlacesText(
+            mapsKey,
             coords,
             `${DEPARTMENT_SEARCH_TERMS[department].query} hospital`,
             'hospital',
-            0.38,
+            12,
+            25000,
             department
-          ),
-        ]
-      : [
-          fetchPhotonNearby(coords, 'clinic', 'amenity:clinic', 'doctor', radiusDeg, department),
-          fetchPhotonNearby(coords, 'doctor', 'amenity:doctors', 'doctor', radiusDeg, department),
-          fetchNominatimNearby(
+          )
+        );
+      } else {
+        gTasks.push(fetchGooglePlacesNearby(mapsKey, coords, ['hospital'], 'hospital', 15, 18000));
+      }
+    } else if (requestedCategory === 'doctor') {
+      if (department) {
+        gTasks.push(
+          fetchGooglePlacesText(
+            mapsKey,
             coords,
             DEPARTMENT_SEARCH_TERMS[department].query,
             'doctor',
-            radiusDeg,
+            15,
+            15000,
             department
-          ),
-        ]
-    : [
-        fetchPhotonNearby(coords, 'hospital', 'amenity:hospital', 'hospital', radiusDeg),
-        fetchPhotonNearby(coords, 'clinic', 'amenity:clinic', 'doctor', radiusDeg),
-        fetchPhotonNearby(coords, 'doctor', 'amenity:doctors', 'doctor', radiusDeg),
-        fetchPhotonNearby(coords, 'pharmacy', 'amenity:pharmacy', 'pharmacy', radiusDeg),
-        fetchNominatimNearby(coords, 'doctor', 'doctor', radiusDeg),
-        fetchNominatimNearby(coords, 'hospital', 'hospital', radiusDeg),
-        fetchNominatimNearby(coords, 'diagnostic', 'diagnostic', radiusDeg),
-        fetchNominatimNearby(coords, 'pharmacy', 'pharmacy', radiusDeg),
-        fetchNominatimNearby(coords, 'blood bank', 'blood_bank', 0.42),
-      ];
+          )
+        );
+      } else {
+        gTasks.push(
+          fetchGooglePlacesNearby(mapsKey, coords, ['doctor', 'medical_clinic', 'dentist'], 'doctor', 15, 12000)
+        );
+      }
+    } else if (department) {
+      gTasks.push(
+        fetchGooglePlacesText(
+          mapsKey,
+          coords,
+          DEPARTMENT_SEARCH_TERMS[department].query,
+          'doctor',
+          12,
+          18000,
+          department
+        ),
+        fetchGooglePlacesNearby(mapsKey, coords, ['hospital'], 'hospital', 8, 22000, department)
+      );
+    } else {
+      // All nearby categories around exact basti / para / village / town
+      gTasks.push(
+        fetchGooglePlacesNearby(mapsKey, coords, ['doctor', 'medical_clinic', 'dentist'], 'doctor', 10, 12000),
+        fetchGooglePlacesNearby(mapsKey, coords, ['hospital'], 'hospital', 8, 18000),
+        fetchGooglePlacesNearby(mapsKey, coords, ['pharmacy'], 'pharmacy', 6, 8000),
+        fetchGooglePlacesText(mapsKey, coords, 'diagnostic pathology lab', 'diagnostic', 6, 15000),
+        fetchGooglePlacesText(mapsKey, coords, 'blood bank', 'blood_bank', 6, 30000)
+      );
+    }
 
-  const batches = await Promise.all(tasks);
-  let combined = batches.flat();
-
-  // If sparse rural area worldwide has few results in 28km, expand smoothly to ~60km
-  if (combined.length < 4) {
-    const wideBatches = await Promise.all([
-      fetchPhotonNearby(coords, 'hospital', 'amenity:hospital', 'hospital', 0.58, department),
-      fetchPhotonNearby(coords, 'pharmacy', 'amenity:pharmacy', 'pharmacy', 0.58, department),
-      fetchNominatimNearby(coords, 'hospital', 'hospital', 0.58, department),
-      fetchNominatimNearby(coords, 'clinic', 'doctor', 0.58, department),
-    ]);
-    combined = [...combined, ...wideBatches.flat()];
+    const gBatches = await Promise.all(gTasks);
+    quotaExceeded = gBatches.some((b) => b.quotaExceeded);
+    combined = gBatches.flatMap((b) => b.providers);
+    if (combined.length > 0) {
+      source = 'google-places';
+    }
   }
 
-  // Deduplicate by normalized name + proximity
-  const seen = new Set<string>();
+  // Fallback: Photon Komoot + Nominatim if Google key absent, quota hit, or empty
+  if (combined.length === 0) {
+    const radiusDeg = 0.28;
+    const tasks: Array<Promise<HealthcareProvider[]>> =
+      requestedCategory === 'blood_bank'
+        ? [
+            fetchNominatimNearby(coords, 'blood bank', 'blood_bank', 0.45),
+            fetchPhotonNearby(coords, 'blood bank', '', 'blood_bank', 0.45),
+          ]
+        : requestedCategory === 'diagnostic'
+        ? [
+            fetchNominatimNearby(coords, 'diagnostic', 'diagnostic', radiusDeg),
+            fetchNominatimNearby(coords, 'pathology lab', 'diagnostic', radiusDeg),
+          ]
+        : requestedCategory === 'pharmacy'
+        ? [
+            fetchPhotonNearby(coords, 'pharmacy', 'amenity:pharmacy', 'pharmacy', radiusDeg),
+            fetchNominatimNearby(coords, 'pharmacy', 'pharmacy', radiusDeg),
+          ]
+        : department
+        ? requestedCategory === 'hospital'
+          ? [
+              fetchPhotonNearby(coords, 'hospital', 'amenity:hospital', 'hospital', 0.38, department),
+              fetchNominatimNearby(
+                coords,
+                `${DEPARTMENT_SEARCH_TERMS[department].query} hospital`,
+                'hospital',
+                0.38,
+                department
+              ),
+            ]
+          : [
+              fetchPhotonNearby(coords, 'clinic', 'amenity:clinic', 'doctor', radiusDeg, department),
+              fetchPhotonNearby(coords, 'doctor', 'amenity:doctors', 'doctor', radiusDeg, department),
+              fetchNominatimNearby(
+                coords,
+                DEPARTMENT_SEARCH_TERMS[department].query,
+                'doctor',
+                radiusDeg,
+                department
+              ),
+            ]
+        : [
+            fetchPhotonNearby(coords, 'hospital', 'amenity:hospital', 'hospital', radiusDeg),
+            fetchPhotonNearby(coords, 'clinic', 'amenity:clinic', 'doctor', radiusDeg),
+            fetchPhotonNearby(coords, 'doctor', 'amenity:doctors', 'doctor', radiusDeg),
+            fetchPhotonNearby(coords, 'pharmacy', 'amenity:pharmacy', 'pharmacy', radiusDeg),
+            fetchNominatimNearby(coords, 'doctor', 'doctor', radiusDeg),
+            fetchNominatimNearby(coords, 'hospital', 'hospital', radiusDeg),
+            fetchNominatimNearby(coords, 'diagnostic', 'diagnostic', radiusDeg),
+            fetchNominatimNearby(coords, 'pharmacy', 'pharmacy', radiusDeg),
+            fetchNominatimNearby(coords, 'blood bank', 'blood_bank', 0.42),
+          ];
+
+    const batches = await Promise.all(tasks);
+    combined = batches.flat();
+    if (combined.length < 4 && requestedCategory === 'all') {
+      const wideBatches = await Promise.all([
+        fetchPhotonNearby(coords, 'hospital', 'amenity:hospital', 'hospital', 0.58, department),
+        fetchPhotonNearby(coords, 'pharmacy', 'amenity:pharmacy', 'pharmacy', 0.58, department),
+        fetchNominatimNearby(coords, 'hospital', 'hospital', 0.58, department),
+        fetchNominatimNearby(coords, 'clinic', 'doctor', 0.58, department),
+      ]);
+      combined = [...combined, ...wideBatches.flat()];
+    }
+    source = 'osm-fallback';
+  }
+
+  // Deduplicate by place ID or normalized name + ~1km grid cell
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
   const deduped: HealthcareProvider[] = [];
   for (const item of combined) {
+    if (seenIds.has(item.id)) continue;
     const key = `${item.category}:${item.name.en.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24)}:${item.coordinates.lat.toFixed(2)},${item.coordinates.lng.toFixed(2)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seenKeys.has(key)) continue;
+    seenIds.add(item.id);
+    seenKeys.add(key);
     deduped.push(item);
   }
 
-  // Final AI Fallback for sparse rural localities/PINs: ask Gemini for well-known local govt/private hospitals, clinics, labs & pharmacies near those coordinates
-  if (deduped.length < 3) {
+  // Final AI fallback only for very sparse rural localities (never invent phone numbers)
+  if (deduped.length < 2 && requestedCategory !== 'blood_bank') {
     const ai = getGeminiLocationClient();
     if (ai) {
       try {
@@ -1258,7 +2181,7 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
           model: 'gemini-4-hydrogen',
           store: false,
           system_instruction:
-            'You are a local healthcare directory assistant. Given a town/village/PIN code and coordinates, list 4 to 6 real, well-known nearby healthcare facilities (local Government Rural/Sub-Divisional/Block Hospital, private nursing homes/clinics, diagnostic pathology labs, and pharmacies/medical stores) in or closest to that locality. Never invent fake phone numbers—leave phone empty if unsure.',
+            'You are a local healthcare directory assistant. List 4 to 6 real nearby healthcare facilities in or closest to the locality. Never invent phone numbers — leave phone empty.',
           input: `List real nearby healthcare facilities (hospitals, clinics/doctors, diagnostic labs, pharmacies) near ${placeText}${department ? ` relevant to ${department}` : ''}.`,
           response_format: {
             type: 'text',
@@ -1327,7 +2250,7 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
             is24x7: cat === 'hospital',
             feeMin: 0,
             feeLabel: { en: 'Fee / Charges', bn: 'ফি / চার্জ', hi: 'फीस / शुल्क' },
-            rating: 4.3,
+            rating: 0,
             reviewCount: 0,
             verified: false,
             wheelchairAccessible: false,
@@ -1347,9 +2270,14 @@ locationRouter.get('/location/nearby-healthcare', async (req, res) => {
   deduped.sort((a, b) => (a.distanceKm ?? 9999) - (b.distanceKm ?? 9999));
 
   if (deduped.length > 0) {
-    setCached(nearbyCache, cacheKey, deduped, 60 * 1000);
+    setCached(nearbyCache, cacheKey, deduped, 2 * 60 * 1000);
   }
 
-  res.json({ providers: deduped, source: 'live-location', fetchedAt: new Date().toISOString() });
+  res.json({
+    providers: deduped,
+    source,
+    quotaExceeded,
+    fetchedAt: new Date().toISOString(),
+  });
 });
 

@@ -791,6 +791,7 @@ export function HomeView({
                 { id: 'all', label: 'All Nearby' },
                 { id: 'doctor', label: 'Doctors & Clinics' },
                 { id: 'hospital', label: 'Hospitals' },
+                { id: 'blood_bank', label: 'Blood Banks' },
                 { id: 'diagnostic', label: 'Diagnostic Labs' },
                 { id: 'pharmacy', label: 'Pharmacies' },
               ] as const

@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Ambulance,
   ArrowLeft,
   Droplets,
+  Loader2,
   MapPin,
   Navigation,
   Phone,
+  RefreshCw,
   UserCheck,
   Wind,
 } from 'lucide-react';
@@ -17,6 +19,8 @@ import {
   type BloodGroup,
 } from '../data/superAppData';
 import type { DistrictOption } from '../data/doctorsKhojData';
+import { dispatchGmpQuotaExceeded } from '../lib/locationSearch';
+import type { HealthcareProvider } from '../types/healthcare';
 import { Medical3DIcon } from './Medical3DIcon';
 
 type LifeSavingTab = 'blood_banks' | 'donors' | 'oxygen_ambulance';
@@ -34,6 +38,56 @@ export function BloodOxygenHubView({
 }: BloodOxygenHubViewProps) {
   const [tab, setTab] = useState<LifeSavingTab>('blood_banks');
   const [bloodGroup, setBloodGroup] = useState<BloodGroup>(initialBloodGroup);
+  const [liveBloodBanks, setLiveBloodBanks] = useState<HealthcareProvider[]>([]);
+  const [loadingBloodBanks, setLoadingBloodBanks] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    const fetchBanks = async () => {
+      setLoadingBloodBanks(true);
+      try {
+        const params = new URLSearchParams({
+          lat: String(selectedDistrict.lat),
+          lng: String(selectedDistrict.lng),
+          location: selectedDistrict.fullLabel || selectedDistrict.nameEn,
+          category: 'blood_bank',
+        });
+        if (refreshTick > 0) params.set('nocache', '1');
+        const res = await fetch(`/api/location/nearby-healthcare?${params.toString()}`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const data = (await res.json()) as {
+            providers?: HealthcareProvider[];
+            quotaExceeded?: boolean;
+          };
+          if (data.quotaExceeded) {
+            dispatchGmpQuotaExceeded();
+          }
+          if (active && res.ok && Array.isArray(data.providers)) {
+            setLiveBloodBanks(
+              data.providers
+                .filter((p) => p.category === 'blood_bank')
+                .sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999))
+            );
+          }
+        }
+      } catch {
+        // Keep regional backup list cleanly
+      } finally {
+        if (active) setLoadingBloodBanks(false);
+      }
+    };
+    void fetchBanks();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selectedDistrict.lat, selectedDistrict.lng, selectedDistrict.nameEn, selectedDistrict.fullLabel, refreshTick]);
 
   const matchingDonors = useMemo(
     () => VERIFIED_BLOOD_DONORS.filter((d) => d.bloodGroup === bloodGroup),
@@ -146,64 +200,172 @@ export function BloodOxygenHubView({
           </section>
         )}
 
-        {/* TAB 1: BLOOD BANKS LIVE STOCK */}
+        {/* TAB 1: BLOOD BANKS LIVE NEARBY + REGIONAL LIST */}
         {tab === 'blood_banks' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-            {WEST_BENGAL_BLOOD_BANKS.map((bank) => {
-              const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${bank.lat},${bank.lng}`;
-              return (
-                <article
-                  key={bank.id}
-                  className="bg-white rounded-2xl border border-[#E2E8F0] shadow-[0_2px_10px_rgba(15,23,42,0.04)] p-4 space-y-3"
+          <div className="space-y-4">
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-extrabold text-slate-900">
+                    Nearest Blood Banks near {selectedDistrict.nameEn}
+                  </h2>
+                  <p className="text-[11px] font-semibold text-[#00897B]">
+                    কাছাকাছি ব্লাড ব্যাংক · দূরত্ব অনুযায়ী সাজানো
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRefreshTick((t) => t + 1)}
+                  disabled={loadingBloodBanks}
+                  className="min-h-[34px] px-2.5 rounded-xl bg-white border border-[#E2E8F0] hover:border-[#00897B] text-[#00695C] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 shrink-0"
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-3 min-w-0">
-                      <Medical3DIcon icon={Droplets} theme="coral" size="sm" showOnlineDot />
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-bold text-[#00897B]">
-                          {bank.type} · 24×7 Open
-                        </p>
-                        <h2 className="text-sm font-extrabold text-slate-900 leading-snug">
-                          {bank.nameEn}
-                        </h2>
-                        <p className="text-xs font-bold text-slate-700">{bank.nameBn}</p>
-                        <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
-                          <MapPin className="w-3.5 h-3.5 text-[#00897B] shrink-0" />
-                          <span className="truncate">{bank.area}</span>
-                        </p>
+                  {loadingBloodBanks ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              {loadingBloodBanks && liveBloodBanks.length === 0 ? (
+                <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 flex items-center gap-2 text-xs font-semibold text-slate-600">
+                  <Loader2 className="w-4 h-4 text-[#00897B] animate-spin shrink-0" />
+                  <span>Finding nearest blood banks near {selectedDistrict.nameEn}...</span>
+                </div>
+              ) : liveBloodBanks.length > 0 ? (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                  {liveBloodBanks.map((bank) => {
+                    const mapsUrl =
+                      bank.googleMapsUri ||
+                      `https://www.google.com/maps/dir/?api=1&destination=${bank.coordinates.lat},${bank.coordinates.lng}`;
+                    return (
+                      <article
+                        key={bank.id}
+                        className="bg-white rounded-2xl border border-[#E2E8F0] shadow-[0_2px_10px_rgba(15,23,42,0.04)] p-4 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <Medical3DIcon icon={Droplets} theme="coral" size="sm" showOnlineDot />
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-bold text-[#00897B]">
+                                Live Nearby Blood Bank
+                              </p>
+                              <h3 className="text-sm font-extrabold text-slate-900 leading-snug">
+                                {bank.name.en}
+                              </h3>
+                              <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                                <MapPin className="w-3.5 h-3.5 text-[#00897B] shrink-0" />
+                                <span className="line-clamp-2">{bank.address.en}</span>
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            {typeof bank.distanceKm === 'number' && (
+                              <p className="text-xs font-mono font-extrabold text-[#00897B]">
+                                {bank.distanceKm.toFixed(1)} km
+                              </p>
+                            )}
+                            <p className="text-[10px] font-bold text-[#E53935] mt-0.5">
+                              Call {bloodGroup} stock
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className={bank.phone ? 'grid grid-cols-2 gap-2' : ''}>
+                          {bank.phone && (
+                            <a
+                              href={`tel:${bank.phone.replace(/\s+/g, '')}`}
+                              className="min-h-[42px] px-3 rounded-xl bg-[#00897B] hover:bg-[#00695C] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                            >
+                              <Phone className="w-3.5 h-3.5" />
+                              <span>Call Blood Bank</span>
+                            </a>
+                          )}
+                          <a
+                            href={mapsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full min-h-[42px] px-3 rounded-xl bg-[#F5F7F8] hover:bg-slate-200/70 border border-[#E2E8F0] text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                          >
+                            <Navigation className="w-3.5 h-3.5 text-[#00897B]" />
+                            <span>Directions</span>
+                          </a>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  No direct blood bank pin matched right around {selectedDistrict.nameEn}. See regional 24×7 blood banks below or call 108.
+                </p>
+              )}
+            </section>
+
+            <section className="space-y-2.5 pt-2 border-t border-slate-200/70">
+              <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                Major Regional 24×7 Blood Banks (West Bengal)
+              </h2>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                {WEST_BENGAL_BLOOD_BANKS.map((bank) => {
+                  const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${bank.lat},${bank.lng}`;
+                  return (
+                    <article
+                      key={bank.id}
+                      className="bg-white rounded-2xl border border-[#E2E8F0] shadow-[0_2px_10px_rgba(15,23,42,0.04)] p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <Medical3DIcon icon={Droplets} theme="coral" size="sm" showOnlineDot />
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-[#00897B]">
+                              {bank.type} · 24×7 Open
+                            </p>
+                            <h3 className="text-sm font-extrabold text-slate-900 leading-snug">
+                              {bank.nameEn}
+                            </h3>
+                            <p className="text-xs font-bold text-slate-700">{bank.nameBn}</p>
+                            <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                              <MapPin className="w-3.5 h-3.5 text-[#00897B] shrink-0" />
+                              <span className="truncate">{bank.area}</span>
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <p className="text-[10px] font-bold text-slate-500">{bloodGroup} Live Stock</p>
+                          <p className="text-xs font-extrabold text-[#E53935] mt-0.5">
+                            Call to confirm
+                          </p>
+                          <p className="text-[10px] font-bold text-emerald-700">কল করে জানুন</p>
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="text-right shrink-0">
-                      <p className="text-[10px] font-bold text-slate-500">{bloodGroup} Live Stock</p>
-                      <p className="text-xs font-extrabold text-[#E53935] mt-0.5">
-                        Call to confirm
-                      </p>
-                      <p className="text-[10px] font-bold text-emerald-700">কল করে জানুন</p>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <a
-                      href={`tel:${bank.phone.replace(/\s+/g, '')}`}
-                      className="min-h-[42px] px-3 rounded-xl bg-[#00897B] hover:bg-[#00695C] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
-                    >
-                      <Phone className="w-3.5 h-3.5" />
-                      <span>Call Blood Bank</span>
-                    </a>
-                    <a
-                      href={mapsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[42px] px-3 rounded-xl bg-[#F5F7F8] hover:bg-slate-200/70 border border-[#E2E8F0] text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-1.5"
-                    >
-                      <Navigation className="w-3.5 h-3.5 text-[#00897B]" />
-                      <span>Directions</span>
-                    </a>
-                  </div>
-                </article>
-              );
-            })}
+                      <div className="grid grid-cols-2 gap-2">
+                        <a
+                          href={`tel:${bank.phone.replace(/\s+/g, '')}`}
+                          className="min-h-[42px] px-3 rounded-xl bg-[#00897B] hover:bg-[#00695C] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span>Call Blood Bank</span>
+                        </a>
+                        <a
+                          href={mapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[42px] px-3 rounded-xl bg-[#F5F7F8] hover:bg-slate-200/70 border border-[#E2E8F0] text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Navigation className="w-3.5 h-3.5 text-[#00897B]" />
+                          <span>Directions</span>
+                        </a>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
           </div>
         )}
 

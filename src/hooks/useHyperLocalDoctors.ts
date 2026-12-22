@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SPECIALIST_DOCTORS, type DepartmentSlug, type DistrictOption } from '../data/doctorsKhojData';
-import { fetchPhotonNearbyClient } from '../lib/locationSearch';
+import { dispatchGmpQuotaExceeded, fetchPhotonNearbyClient } from '../lib/locationSearch';
 import type { HealthcareProvider, ProviderCategory } from '../types/healthcare';
 
 export interface HyperLocalClinicResult {
@@ -53,16 +53,6 @@ export function useHyperLocalDoctors(
     setRefreshTick((t) => t + 1);
   }, []);
 
-  // Automatic silent hyper-local refresh every 60 seconds while app tab is visible
-  useEffect(() => {
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        setRefreshTick((t) => t + 1);
-      }
-    }, 60000);
-    return () => window.clearInterval(interval);
-  }, []);
-
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
@@ -92,12 +82,16 @@ export function useHyperLocalDoctors(
             cache: 'no-store',
           });
           const ct = res.headers.get('content-type') || '';
-          if (res.ok && ct.includes('application/json')) {
+          if (ct.includes('application/json')) {
             const data = (await res.json()) as {
               providers?: HealthcareProvider[];
               fetchedAt?: string;
+              quotaExceeded?: boolean;
             };
-            if (Array.isArray(data.providers)) {
+            if (data.quotaExceeded) {
+              dispatchGmpQuotaExceeded();
+            }
+            if (res.ok && Array.isArray(data.providers)) {
               rawProviders = data.providers;
             }
             if (typeof data.fetchedAt === 'string') {
@@ -128,7 +122,6 @@ export function useHyperLocalDoctors(
 
         let mapped: HyperLocalClinicResult[] = rawProviders
           .filter((p) => allowedCategories.includes(p.category))
-          .slice(0, 24)
           .map((p) => ({
             id: p.id,
             name: p.name.en,
@@ -152,7 +145,9 @@ export function useHyperLocalDoctors(
               `https://www.google.com/maps/dir/?api=1&destination=${p.coordinates.lat},${p.coordinates.lng}`,
             category: p.category,
             is24x7: p.is24x7,
-          }));
+          }))
+          .sort((a, b) => a.distanceKm - b.distanceKm)
+          .slice(0, 36);
 
         // Final offline-safe fallback: sort curated doctors by distance from selected locality
         if (mapped.length === 0) {

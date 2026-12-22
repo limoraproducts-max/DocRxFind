@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
 import { IntroSplashScreen } from './components/IntroSplashScreen';
 import { HomeView } from './components/HomeView';
 import { AllDepartmentsView } from './components/AllDepartmentsView';
@@ -57,7 +57,7 @@ import {
   type CareReminderSlot,
   type SearchCarePlan,
 } from './lib/careReminders';
-import { reverseGeocodeMultiSource } from './lib/locationSearch';
+import { fetchApproxIpLocation, reverseGeocodeMultiSource } from './lib/locationSearch';
 import { formatTimeIST, getTodayDateKey } from './lib/liveDate';
 
 type ActiveScreen =
@@ -140,6 +140,7 @@ export function App() {
   });
   const [sosOpen, setSosOpen] = useState(false);
   const [locatingGps, setLocatingGps] = useState(false);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [notifSettingsOpen, setNotifSettingsOpen] = useState(false);
   const [notificationPermission, setNotificationPermission] =
@@ -210,6 +211,12 @@ export function App() {
       // ignore storage quota errors
     }
   }, [selectedDistrict]);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   useEffect(() => {
     try {
@@ -441,40 +448,113 @@ export function App() {
   };
 
   const handleDetectGps = () => {
+    setLocatingGps(true);
+
+    const applyCoordinates = async (
+      latitude: number,
+      longitude: number,
+      source: 'gps' | 'ip',
+      ipHint?: { shortLabel: string; label: string }
+    ) => {
+      const resolved = await reverseGeocodeMultiSource(latitude, longitude);
+      if (resolved && (resolved.shortLabel || resolved.label)) {
+        const shortLabel = resolved.shortLabel || resolved.label || ipHint?.shortLabel || 'My Current Location';
+        const fullLabel = resolved.label || ipHint?.label || shortLabel;
+        setSelectedDistrict({
+          id: `${source}-${latitude.toFixed(4)}-${longitude.toFixed(4)}`,
+          nameEn: shortLabel,
+          nameBn: shortLabel,
+          fullLabel,
+          lat: latitude,
+          lng: longitude,
+          isCustom: true,
+        });
+        setLocatingGps(false);
+        showToast(
+          source === 'gps'
+            ? `GPS location set: ${shortLabel}`
+            : `Approx network location set: ${shortLabel} (Allow GPS for exact basti/para)`
+        );
+        return;
+      }
+      if (source === 'ip' && ipHint?.shortLabel) {
+        setSelectedDistrict({
+          id: `ip-${latitude.toFixed(3)}-${longitude.toFixed(3)}`,
+          nameEn: ipHint.shortLabel,
+          nameBn: ipHint.shortLabel,
+          fullLabel: ipHint.label || ipHint.shortLabel,
+          lat: latitude,
+          lng: longitude,
+          isCustom: true,
+        });
+        setLocatingGps(false);
+        showToast(`Approx area set: ${ipHint.shortLabel} (সঠিক GPS এর জন্য Location চালু করুন)`);
+        return;
+      }
+      const nearest = findClosestDistrict(latitude, longitude);
+      setSelectedDistrict(nearest);
+      setLocatingGps(false);
+      showToast(`Location updated to ${nearest.nameEn}`);
+    };
+
+    const runIpFallback = async (reasonToast: string) => {
+      const approx = await fetchApproxIpLocation();
+      if (approx) {
+        await applyCoordinates(approx.lat, approx.lng, 'ip', {
+          shortLabel: approx.shortLabel,
+          label: approx.label,
+        });
+        return;
+      }
+      setLocatingGps(false);
+      showToast(reasonToast);
+    };
+
     if (!navigator.geolocation) {
-      showToast('GPS is not supported on this device. Please type your locality or PIN code.');
+      void runIpFallback(
+        'GPS supported নয়। Location চালু করুন অথবা যেকোনো বস্তি/পাড়া/গ্রাম/পিন লিখুন।'
+      );
       return;
     }
-    setLocatingGps(true);
+
+    const handleGeoFailure = (err: GeolocationPositionError, didRetryLowAccuracy: boolean) => {
+      // PERMISSION_DENIED (1): skip retry, try approximate IP location + guide user clearly
+      if (err.code === 1) {
+        void runIpFallback(
+          'Location permission বন্ধ আছে। Browser Settings থেকে Allow করুন অথবা বস্তি/পাড়া/পিন লিখুন।'
+        );
+        return;
+      }
+
+      // POSITION_UNAVAILABLE (2) or TIMEOUT (3): retry once with low accuracy
+      if (!didRetryLowAccuracy) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            void applyCoordinates(pos.coords.latitude, pos.coords.longitude, 'gps');
+          },
+          (retryErr) => {
+            handleGeoFailure(retryErr, true);
+          },
+          { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+        );
+        return;
+      }
+
+      void runIpFallback(
+        err.code === 3
+          ? 'GPS signal timeout হয়েছে। খোলা জায়গায় গিয়ে আবার চেষ্টা করুন বা পাড়া/পিন লিখুন।'
+          : 'GPS পড়া যায়নি। ফোন Location/GPS চালু করুন অথবা বস্তি/পাড়া/Google Maps লিঙ্ক দিন।'
+      );
+    };
+
     navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const { latitude, longitude } = pos.coords;
-        const resolved = await reverseGeocodeMultiSource(latitude, longitude);
-        if (resolved) {
-          const shortLabel = resolved.shortLabel || resolved.label || 'My Current Location';
-          setSelectedDistrict({
-            id: `gps-${latitude.toFixed(3)}-${longitude.toFixed(3)}`,
-            nameEn: shortLabel,
-            nameBn: shortLabel,
-            fullLabel: resolved.label || shortLabel,
-            lat: latitude,
-            lng: longitude,
-            isCustom: true,
-          });
-          setLocatingGps(false);
-          showToast(`Exact GPS location set to ${shortLabel}`);
-          return;
-        }
-        const nearest = findClosestDistrict(latitude, longitude);
-        setSelectedDistrict(nearest);
-        setLocatingGps(false);
-        showToast(`Location updated to ${nearest.nameEn}`);
+      (pos) => {
+        void applyCoordinates(pos.coords.latitude, pos.coords.longitude, 'gps');
       },
-      () => {
-        setLocatingGps(false);
-        showToast('Could not read GPS location. Type any village, locality, or PIN code instead.');
+      (err) => {
+        handleGeoFailure(err, false);
       },
-      { enableHighAccuracy: false, timeout: 7000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   };
 
@@ -649,6 +729,37 @@ export function App() {
     <div className="min-h-dvh w-full bg-[#F5F7F8] text-slate-900 pb-[86px]">
       {showSplash && (
         <IntroSplashScreen lang="en" onComplete={() => setShowSplash(false)} />
+      )}
+
+      {gmpQuotaExceeded && (
+        <div
+          role="alert"
+          className="sticky top-0 z-50 bg-amber-50 border-b border-amber-300 text-amber-950 px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="leading-snug">
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-extrabold text-amber-900 hover:text-amber-700"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setGmpQuotaExceeded(false)}
+            aria-label="Dismiss quota notice"
+            className="min-h-[28px] min-w-[28px] rounded-lg hover:bg-amber-200/60 flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
       <main className="w-full">
